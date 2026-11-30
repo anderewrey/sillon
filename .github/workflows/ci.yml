@@ -22,6 +22,35 @@ jobs:
       - name: Licences du SDK Android
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
 
+      # dsm-client (spike, step 1a): built from the commit pinned in dsm-client.properties.
+      # dsm-client is a private repository: the deploy key gives this workflow read access.
+      - name: Commit de dsm-client
+        id: dsm
+        run: echo "commit=$(grep '^commit=' dsm-client.properties | cut -d= -f2)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        with:
+          repository: anderewrey/dsm-client
+          ref: ${{ steps.dsm.outputs.commit }}
+          path: .dsm-client-src
+          ssh-key: ${{ secrets.DSM_CLIENT_DEPLOY_KEY }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .dsm-client-src
+
+      - name: Rust pour Android
+        working-directory: .dsm-client-src
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add aarch64-linux-android x86_64-linux-android
+          cargo install cargo-ndk --locked
+
+      - name: Compilation de dsm-client
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_LATEST_HOME }}
+        run: scripts/build-dsm-client.sh .dsm-client-src arm64-v8a x86_64
+
       - uses: gradle/actions/setup-gradle@v4
 
       - name: Tests unitaires
@@ -29,6 +58,32 @@ jobs:
 
       - name: Compilation (debug)
         run: ./gradlew assembleDebug --console=plain
+
+      - name: Compilation (release non signée, pour les mesures)
+        run: ./gradlew assembleRelease --console=plain
+
+      - name: Mesures dsm-client
+        run: |
+          readelf="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          {
+            echo "## dsm-client $(cat .dsm-client/COMMIT)"
+            echo
+            echo "| ABI | libdsm_ffi.so | LOAD alignment |"
+            echo "|---|---|---|"
+            for so in .dsm-client/jniLibs/*/libdsm_ffi.so; do
+              abi=$(basename "$(dirname "$so")")
+              align=$("$readelf" -lW "$so" | awk '$1=="LOAD"{print $NF}' | sort -u | tr '\n' ' ')
+              echo "| $abi | $(stat -c %s "$so") bytes | $align |"
+            done
+            echo
+            echo "Release APK (unsigned, R8):"
+            echo
+            echo '```'
+            ls -l app/build/outputs/apk/release/*.apk
+            echo
+            unzip -lv app/build/outputs/apk/release/*.apk | grep -E "lib/|classes.*dex" || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: APK debug
         uses: actions/upload-artifact@v4

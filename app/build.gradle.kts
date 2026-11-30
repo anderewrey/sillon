@@ -15,6 +15,16 @@ val signingProps = Properties().apply {
     ).firstOrNull { it.exists() }?.inputStream()?.use { load(it) }
 }
 
+// dsm-client (spike, step 1a): built by scripts/build-dsm-client.sh into .dsm-client/ at the root.
+val dsmClientDir = rootProject.file(".dsm-client")
+// The Android component of the certificate verifier must match the Rust crate version exactly.
+val rustlsVerifierAndroidVersion: String = File(dsmClientDir, "Cargo.lock").let { lock ->
+    if (!lock.exists()) error("dsm-client is not built: run scripts/build-dsm-client.sh <dsm-client checkout>")
+    val lines = lock.readLines()
+    val idx = lines.indexOfFirst { it.trim() == "name = \"rustls-platform-verifier-android\"" }
+    lines.drop(idx + 1).first { it.trim().startsWith("version = ") }.substringAfter('"').substringBefore('"')
+}
+
 // Permet d'installer une variante de test à côté de l'application principale : -PappIdSuffix=.test
 val appIdSuffix = providers.gradleProperty("appIdSuffix").getOrElse("")
 
@@ -60,6 +70,12 @@ android {
     buildFeatures {
         compose = true
     }
+    sourceSets {
+        getByName("main") {
+            jniLibs.srcDir(File(dsmClientDir, "jniLibs"))
+            java.srcDir(File(dsmClientDir, "kotlin"))
+        }
+    }
     testOptions {
         // Les classes Android (Log, Uri…) renvoient des valeurs neutres dans les tests exécutés sur l'ordinateur.
         unitTests.isReturnDefaultValues = true
@@ -78,6 +94,9 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.coroutines.guava)
     implementation(libs.okhttp)
+    // dsm-client runtime: JNA for the UniFFI bindings, Android part of the certificate verifier.
+    implementation("net.java.dev.jna:jna:5.17.0@aar")
+    implementation("rustls:rustls-platform-verifier:$rustlsVerifierAndroidVersion")
     implementation(libs.coil.compose)
     implementation(libs.coil.network.okhttp)
     implementation(libs.androidx.media3.exoplayer)

@@ -5,5 +5,16 @@
         <activity
             android:name=".TurntableDemoActivity"
             android:exported="true" />
+        <!-- dsm-client spike (step 1a): second launcher icon, debug builds only. -->
+        <activity
+            android:name=".DsmSpikeActivity"
+            android:exported="true"
+            android:label="DSM spike"
+            android:taskAffinity="io.github.inobody92.sillon.dsmspike">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
     </application>
 </manifest>

@@ -12,3 +12,7 @@ local.properties
 decompiled/
 secrets.properties
 keystore.properties
+
+# dsm-client build output (scripts/build-dsm-client.sh)
+/.dsm-client/
+/.dsm-client-src/
