@@ -36,6 +36,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: .dsm-client-src
+          cache-on-failure: true
 
       - name: Rust pour Android
         working-directory: .dsm-client-src

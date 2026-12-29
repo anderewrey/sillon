@@ -28,6 +28,10 @@ for abi in "${abis[@]}"; do targets+=(-t "$abi"); done
 first_lib="$(find "$out/jniLibs" -name libdsm_ffi.so | head -n 1)"
 (cd "$src" && cargo run -q --release -p uniffi-bindgen -- generate \
     --library "$first_lib" --language kotlin --no-format --out-dir "$out/kotlin")
+# Symbols were only needed to generate the bindings.
+strip="$(echo "$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/bin/llvm-strip)"
+find "$out/jniLibs" -name '*.so' -exec "$strip" --strip-unneeded {} +
+
 cp -r "$src/bindings/kotlin/src/main/kotlin/." "$out/kotlin/"
 cp "$src/Cargo.lock" "$out/Cargo.lock"
 git -C "$src" rev-parse HEAD > "$out/COMMIT"
