@@ -96,7 +96,7 @@ dependencies {
     implementation(libs.okhttp)
     // dsm-client runtime: JNA for the UniFFI bindings, Android part of the certificate verifier.
     implementation("net.java.dev.jna:jna:5.17.0@aar")
-    implementation("rustls:rustls-platform-verifier:$rustlsVerifierAndroidVersion")
+    implementation("org.rustls:rustls-platform-verifier:$rustlsVerifierAndroidVersion")
     implementation(libs.coil.compose)
     implementation(libs.coil.network.okhttp)
     implementation(libs.androidx.media3.exoplayer)
