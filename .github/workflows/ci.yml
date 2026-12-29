@@ -23,7 +23,6 @@ jobs:
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
 
       # dsm-client (spike, step 1a): built from the commit pinned in dsm-client.properties.
-      # dsm-client is a private repository: the deploy key gives this workflow read access.
       - name: Commit de dsm-client
         id: dsm
         run: echo "commit=$(grep '^commit=' dsm-client.properties | cut -d= -f2)" >> "$GITHUB_OUTPUT"
@@ -33,7 +32,6 @@ jobs:
           repository: anderewrey/dsm-client
           ref: ${{ steps.dsm.outputs.commit }}
           path: .dsm-client-src
-          ssh-key: ${{ secrets.DSM_CLIENT_DEPLOY_KEY }}
 
       - uses: Swatinem/rust-cache@v2
         with:
