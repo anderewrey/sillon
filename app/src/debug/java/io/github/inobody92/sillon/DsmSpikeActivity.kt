@@ -1,5 +1,6 @@
 package io.github.inobody92.sillon
 
+import android.app.Application
 import android.content.Context
 import android.net.Uri
 import android.os.Build
@@ -44,7 +45,10 @@ import androidx.lifecycle.viewModelScope
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import io.github.anderewrey.dsmclient.Album
 import io.github.anderewrey.dsmclient.DsmAndroid
 import io.github.anderewrey.dsmclient.DsmClient
@@ -54,13 +58,20 @@ import io.github.anderewrey.dsmclient.Logger
 import io.github.anderewrey.dsmclient.Song
 import io.github.inobody92.sillon.ui.SillonTheme
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import java.io.IOException
+import java.net.URL
 
 /**
- * dsm-client spike, step 1b (debug builds only): log in, pick an album, play a song straight from
- * the NAS. Shows timings and the library's log lines. The password is never stored; the NAS address
- * is masked in the log so that screenshots can be shared.
+ * dsm-client spike, step 2 (debug builds only): log in once, pick an album, play a song straight
+ * from the NAS, and survive the end of the session ("Kill session" closes it behind the library's
+ * back). Shows timings and the library's log lines. The NAS address is masked in the log so that
+ * screenshots can be shared.
  */
 class DsmSpikeActivity : ComponentActivity() {
     private val model: SpikeModel by viewModels()
@@ -75,7 +86,7 @@ class DsmSpikeActivity : ComponentActivity() {
     }
 }
 
-class SpikeModel(app: android.app.Application) : AndroidViewModel(app) {
+class SpikeModel(app: Application) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences("dsm_spike", Context.MODE_PRIVATE)
     private val main = Handler(Looper.getMainLooper())
 
@@ -98,10 +109,30 @@ class SpikeModel(app: android.app.Application) : AndroidViewModel(app) {
         private set
     val lines = mutableStateListOf<String>()
 
-    private var client: DsmClient? = null
+    @Volatile private var client: DsmClient? = null
     private var pressedPlay = 0L
 
-    private val player = ExoPlayer.Builder(app).build().apply {
+    /**
+     * The player only knows the song id: the URL, which carries the session, is asked for when a
+     * connection opens, after a check that the session is alive.
+     */
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    private fun mediaSources() = DefaultMediaSourceFactory(getApplication<Application>()).setDataSourceFactory(
+        ResolvingDataSource.Factory(DefaultHttpDataSource.Factory()) { spec ->
+            val dsm = client ?: throw IOException("not logged in")
+            val url = try {
+                runBlocking { dsm.checkSession() }
+                dsm.streamUrl(spec.uri.lastPathSegment!!)
+            } catch (e: DsmException) {
+                add("stream: ${e::class.simpleName} ${e.message.orEmpty()}")
+                throw IOException("no stream url")
+            }
+            spec.withUri(Uri.parse(url))
+        },
+    )
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    private val player = ExoPlayer.Builder(app).setMediaSourceFactory(mediaSources()).build().apply {
         addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (isPlaying && pressedPlay != 0L) {
@@ -138,7 +169,8 @@ class SpikeModel(app: android.app.Application) : AndroidViewModel(app) {
 
     private fun start(name: String, work: suspend () -> String) {
         if (job != null) return
-        job = viewModelScope.launch {
+        // Lazy: the work may end before `job` is assigned.
+        val launched = viewModelScope.launch(start = CoroutineStart.LAZY) {
             val start = SystemClock.elapsedRealtimeNanos()
             try {
                 val result = work()
@@ -159,25 +191,67 @@ class SpikeModel(app: android.app.Application) : AndroidViewModel(app) {
                 job = null
             }
         }
+        job = launched
+        launched.start()
     }
 
-    fun login() = start("login") {
-        val app = getApplication<android.app.Application>()
-        prefs.edit().putString("url", url.trim()).putString("account", account.trim()).apply()
+    init {
+        // Nothing to type if a login was remembered.
+        if (prefs.contains("url")) resume()
+    }
+
+    private fun connect(): DsmClient {
+        val app = getApplication<Application>()
         DsmAndroid.init(app)
         client?.close()
         val nas = url.trim().trimEnd('/')
-        val dsm = DsmClient(nas, KeystoreSecretStore(app, nas), logger).also { client = it }
-        dsm.login(account.trim(), password, "dsm-client spike ${Build.MODEL}", otp.trim().ifEmpty { null })
-        password = ""
-        otp = ""
-        otpAsked = false
-        loggedIn = true
+        return DsmClient(nas, KeystoreSecretStore(app, nas), logger).also { client = it }
+    }
+
+    private suspend fun showAlbums(dsm: DsmClient): String {
         val page = dsm.listAlbums(0u, PAGE)
         albums.clear()
         albums.addAll(page.albums)
         albumTotal = page.total.toInt()
-        "session opened, ${page.total} albums"
+        loggedIn = true
+        return "${page.total} albums"
+    }
+
+    fun resume() = start("resume") {
+        val dsm = connect()
+        if (dsm.resume()) showAlbums(dsm) else "nothing remembered, log in"
+    }
+
+    fun login() = start("login") {
+        prefs.edit().putString("url", url.trim()).putString("account", account.trim()).apply()
+        val dsm = connect()
+        val code = otp.trim().ifEmpty { null }
+        dsm.login(account.trim(), password, "dsm-client spike ${Build.MODEL}", code, true)
+        password = ""
+        otp = ""
+        otpAsked = false
+        showAlbums(dsm)
+    }
+
+    fun logout() = start("logout") {
+        stop()
+        client!!.logout()
+        loggedIn = false
+        album = null
+        "done"
+    }
+
+    /** Closes the session on the NAS without telling dsm-client, as DSM itself may do. */
+    fun killSession() = start("kill session") {
+        val stream = Uri.parse(client!!.streamUrl("x"))
+        val target = stream.buildUpon().path("/webapi/entry.cgi").clearQuery()
+            .appendQueryParameter("api", "SYNO.API.Auth")
+            .appendQueryParameter("version", "6")
+            .appendQueryParameter("method", "logout")
+            .appendQueryParameter("session", "AudioStation")
+            .appendQueryParameter("_sid", stream.getQueryParameter("_sid"))
+            .build().toString()
+        withContext(Dispatchers.IO) { URL(target).readText().take(80) }
     }
 
     fun moreAlbums() = start("albums") {
@@ -195,12 +269,7 @@ class SpikeModel(app: android.app.Application) : AndroidViewModel(app) {
     }
 
     fun play(song: Song) {
-        try {
-            player.setMediaItem(MediaItem.fromUri(client!!.streamUrl(song.id)))
-        } catch (e: DsmException) {
-            add("play: ${e::class.simpleName}")
-            return
-        }
+        player.setMediaItem(MediaItem.fromUri("dsm://song/${song.id}"))
         pressedPlay = SystemClock.elapsedRealtimeNanos()
         playing = song.id
         add("play: ${song.codec}, ${song.durationSeconds} s")
@@ -232,19 +301,28 @@ private fun SpikeScreen(m: SpikeModel) {
         Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        item { Text("dsm-client spike (step 1b)", Modifier.padding(top = 16.dp)) }
+        item { Text("dsm-client spike (step 2)", Modifier.padding(top = 16.dp)) }
         if (!m.loggedIn) item { LoginForm(m) }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (!m.loggedIn) {
                     Button(enabled = m.job == null && m.password.isNotEmpty(), onClick = { m.login() }) { Text("Log in") }
+                    OutlinedButton(enabled = m.job == null, onClick = { m.resume() }) { Text("Resume") }
                 }
                 if (m.job != null) OutlinedButton(onClick = { m.cancel() }) { Text("Cancel") }
+                if (m.loggedIn && m.job == null) {
+                    OutlinedButton(onClick = { m.killSession() }) { Text("Kill session") }
+                    OutlinedButton(onClick = { m.logout() }) { Text("Log out") }
+                }
+            }
+        }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (m.playing != null) Button(onClick = { m.stop() }) { Text("Stop") }
                 if (m.album != null) OutlinedButton(onClick = { m.album = null }) { Text("Albums") }
             }
         }
-        items(m.lines.take(if (m.loggedIn) 6 else 40)) {
+        items(m.lines.take(if (m.loggedIn) 8 else 40)) {
             Text(it, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
         }
         if (m.loggedIn) {
@@ -272,7 +350,7 @@ private fun LoginForm(m: SpikeModel) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Field("NAS URL (https://host:port)", m.url, KeyboardType.Uri) { m.url = it }
         Field("Account", m.account, KeyboardType.Email) { m.account = it }
-        Field("Password (not stored)", m.password, KeyboardType.Password) { m.password = it }
+        Field("Password (kept encrypted)", m.password, KeyboardType.Password) { m.password = it }
         if (m.otpAsked) Field("OTP code", m.otp, KeyboardType.Number) { m.otp = it }
     }
 }
