@@ -412,7 +412,6 @@ private fun SpikeScreen(m: SpikeModel) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (!m.loggedIn) {
                     Button(enabled = m.job == null && m.password.isNotEmpty(), onClick = { m.login() }) { Text("Log in") }
-                    OutlinedButton(enabled = m.job == null, onClick = { m.resume() }) { Text("Resume") }
                 }
                 if (m.job != null) OutlinedButton(onClick = { m.cancel() }) { Text("Cancel") }
                 if (m.loggedIn && m.job == null) {
