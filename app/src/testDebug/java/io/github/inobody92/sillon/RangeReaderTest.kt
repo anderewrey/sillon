@@ -1,0 +1,89 @@
+package io.github.inobody92.sillon
+
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import okhttp3.mockwebserver.SocketPolicy
+import okio.Buffer
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
+import org.junit.Test
+import java.io.IOException
+import kotlin.random.Random
+
+class RangeReaderTest {
+    private val song = Random(1).nextBytes(10_500)
+    private var session = "good"
+    @Volatile private var cut = false
+
+    private val server = MockWebServer().apply {
+        dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (cut) return MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AT_START)
+                // What DSM does when the session is over.
+                if (request.requestUrl!!.queryParameter("_sid") != session) {
+                    return MockResponse().setHeader("Content-Type", "text/plain").setBody("""{"error":{"code":105},"success":false}""")
+                }
+                val (first, last) = request.getHeader("Range")!!.removePrefix("bytes=").split('-').map { it.toInt() }
+                val end = minOf(last, song.size - 1)
+                return MockResponse().setResponseCode(206).setHeader("Content-Range", "bytes $first-$end/${song.size}")
+                    .setBody(Buffer().write(song, first, end - first + 1))
+            }
+        }
+    }
+
+    private fun reader(attempts: Int = 10, url: (Boolean) -> String) =
+        RangeReader(OkHttpClient(), blockSize = 1000, ahead = 3, attempts = attempts, pauseMs = 20, url = url)
+
+    private fun url(sid: String) = server.url("/stream?_sid=$sid").toString()
+
+    @Test fun `reads from start to end, and anywhere`() = reader { url("good") }.use { reader ->
+        assertEquals(10_500, reader.size)
+        val whole = ByteArray(10_500)
+        var at = 0
+        while (at < whole.size) {
+            val part = ByteArray(700)
+            val n = reader.read(at.toLong(), 700, part)
+            part.copyInto(whole, at, 0, n)
+            at += n
+        }
+        assertArrayEquals(song, whole)
+        for (from in listOf(10_400, 0, 5_999, 2_500)) {
+            val data = ByteArray(2_500)
+            val n = reader.read(from.toLong(), 2_500, data)
+            assertEquals(minOf(2_500, song.size - from), n)
+            assertArrayEquals(song.copyOfRange(from, from + n), data.copyOf(n))
+        }
+        assertEquals(0, reader.read(10_500, 10, ByteArray(10)))
+    }
+
+    @Test fun `asks for a new url when the session is over`() {
+        var asked = 0
+        reader { failed -> if (failed) url("good").also { asked++ } else url("old") }.use { reader ->
+            val data = ByteArray(100)
+            assertEquals(100, reader.read(3_000, 100, data))
+            assertArrayEquals(song.copyOfRange(3_000, 3_100), data)
+        }
+        assert(asked > 0)
+    }
+
+    @Test fun `waits for the network to come back`() = reader { url("good") }.use { reader ->
+        reader.size
+        cut = true
+        Thread { Thread.sleep(100); cut = false }.start()
+        val data = ByteArray(100)
+        assertEquals(100, reader.read(9_000, 100, data))
+        assertArrayEquals(song.copyOfRange(9_000, 9_100), data)
+    }
+
+    @Test fun `fails when nothing comes back, then works again`() = reader(attempts = 2) { url("good") }.use { reader ->
+        reader.size
+        cut = true
+        assertThrows(IOException::class.java) { reader.read(9_000, 100, ByteArray(100)) }
+        cut = false
+        assertEquals(100, reader.read(9_000, 100, ByteArray(100)))
+    }
+}

@@ -71,16 +71,28 @@ object SpikeLog {
     @RequiresApi(Build.VERSION_CODES.Q)
     fun saveToDownloads(context: Context): String {
         val name = "dsm-client-log-${LocalDateTime.now().format(STAMP)}.zip"
+        download(context, name, "application/zip") { writeZip(it) }
+        return name
+    }
+
+    fun saveCapture(context: Context, json: String): String {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) throw IOException("needs Android 10")
+        val name = "dsm-folders-${LocalDateTime.now().format(STAMP)}.json"
+        download(context, name, "application/json") { it.write(json.toByteArray()) }
+        return name
+    }
+
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private fun download(context: Context, name: String, type: String, write: (OutputStream) -> Unit) {
         val resolver = context.contentResolver
         val values = ContentValues().apply {
             put(MediaStore.Downloads.DISPLAY_NAME, name)
-            put(MediaStore.Downloads.MIME_TYPE, "application/zip")
+            put(MediaStore.Downloads.MIME_TYPE, type)
         }
         val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
             ?: throw IOException("Downloads refused the file")
         val output = resolver.openOutputStream(uri) ?: throw IOException("Downloads cannot be written")
-        output.use { writeZip(it) }
-        return name
+        output.use(write)
     }
 
     @Synchronized

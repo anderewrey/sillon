@@ -2,9 +2,6 @@ package io.github.inobody92.sillon
 
 import android.app.Application
 import android.content.Context
-import android.net.ConnectivityManager
-import android.net.Network
-import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -60,11 +57,8 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import io.github.anderewrey.dsmclient.Album
-import io.github.anderewrey.dsmclient.DsmAndroid
 import io.github.anderewrey.dsmclient.DsmClient
 import io.github.anderewrey.dsmclient.DsmException
-import io.github.anderewrey.dsmclient.LogLevel
-import io.github.anderewrey.dsmclient.Logger
 import io.github.anderewrey.dsmclient.Route
 import io.github.anderewrey.dsmclient.Song
 import io.github.inobody92.sillon.ui.SillonTheme
@@ -134,7 +128,7 @@ class SpikeModel(app: Application) : AndroidViewModel(app) {
     var playing by mutableStateOf<String?>(null)
         private set
     var showDebug by mutableStateOf(false)
-    val byId get() = nas.isNotBlank() && "." !in nas && "://" !in nas
+    val byId get() = SharedNas.isId(nas)
 
     /** As if no direct address ever answered. */
     var relayOnly by mutableStateOf(false)
@@ -142,7 +136,7 @@ class SpikeModel(app: Application) : AndroidViewModel(app) {
     var route by mutableStateOf<Route?>(null)
         private set
 
-    @Volatile private var client: DsmClient? = null
+    private val client get() = SharedNas.client
     private var pressedPlay = 0L
 
     /**
@@ -189,10 +183,6 @@ class SpikeModel(app: Application) : AndroidViewModel(app) {
         })
     }
 
-    private val logger = object : Logger {
-        override fun log(level: LogLevel, message: String) = add("[rust ${level.name.lowercase()}] $message")
-    }
-
     private fun msSince(start: Long) = (SystemClock.elapsedRealtimeNanos() - start) / 1e6
 
     private fun add(line: String) = SpikeLog.add(line)
@@ -227,33 +217,11 @@ class SpikeModel(app: Application) : AndroidViewModel(app) {
     }
 
     init {
-        val manager = app.getSystemService(ConnectivityManager::class.java)
-        manager.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
-            private var known = false
-
-            override fun onAvailable(network: Network) {
-                add("network: ${describe(manager.getNetworkCapabilities(network))}")
-                // The first call only tells the current network. The client may be closed by now.
-                if (known) runCatching { client?.networkChanged() }
-                known = true
-            }
-
-            override fun onLost(network: Network) = add("network: lost")
-        })
         // Nothing to type if a login was remembered.
         if (nas.isNotBlank()) resume()
     }
 
-    private fun connect(): DsmClient {
-        val app = getApplication<Application>()
-        DsmAndroid.init(app)
-        client?.close()
-        // One store per NAS, whatever its address of the day.
-        val key = if (byId) "quickconnect:${nas.trim().lowercase()}" else nas.trim().trimEnd('/')
-        val secrets = KeystoreSecretStore(app, key)
-        val dsm = if (byId && relayOnly) DsmClient.quickConnectByRelay(nas, secrets, logger) else DsmClient(nas, secrets, logger)
-        return dsm.also { client = it }
-    }
+    private fun connect() = SharedNas.connect(getApplication(), nas, relayOnly)
 
     private suspend fun showAlbums(dsm: DsmClient): String {
         val page = dsm.listAlbums(0u, PAGE)
@@ -261,6 +229,8 @@ class SpikeModel(app: Application) : AndroidViewModel(app) {
         albums.addAll(page.albums)
         albumTotal = page.total.toInt()
         loggedIn = true
+        // Now that a screen is shown: Android refuses it later.
+        ShareService.start(getApplication())
         return "${page.total} albums"
     }
 
@@ -283,6 +253,7 @@ class SpikeModel(app: Application) : AndroidViewModel(app) {
     fun logout() = start("logout") {
         stop()
         client!!.logout()
+        ShareService.stop(getApplication())
         loggedIn = false
         album = null
         "done"
@@ -344,11 +315,13 @@ class SpikeModel(app: Application) : AndroidViewModel(app) {
         resume()
     }
 
-    private fun describe(now: NetworkCapabilities?) = listOfNotNull(
-        "Wi-Fi".takeIf { now?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true },
-        "mobile data".takeIf { now?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true },
-        "VPN".takeIf { now?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true },
-    ).joinToString(" + ").ifEmpty { "another kind" }
+    /** Same as dsm-client's `capture.py --folders`. The file holds no name, address or session. */
+    fun captureFolders() = start("capture folders") {
+        val dsm = client!!
+        val result = withContext(Dispatchers.IO) { FolderCapture { cgi, params -> SharedNas.rawCall(dsm, cgi, params) }.run() }
+        val name = withContext(Dispatchers.IO) { SpikeLog.saveCapture(getApplication(), result.toString(2)) }
+        "saved in Downloads: $name"
+    }
 
     fun saveLog(context: Context) {
         val message = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
@@ -363,8 +336,8 @@ class SpikeModel(app: Application) : AndroidViewModel(app) {
     fun cancel() = job?.cancel()
 
     override fun onCleared() {
+        // The client stays: another app may be playing from the NAS.
         player.release()
-        client?.close()
     }
 
     private companion object {
@@ -390,6 +363,9 @@ private fun DebugScreen(m: SpikeModel) {
         if (m.byId) {
             item { Check("Relay only (reconnects)", m.relayOnly, enabled = m.job == null) { m.changeRelayOnly(it) } }
         }
+        if (m.loggedIn) {
+            item { OutlinedButton(enabled = m.job == null, onClick = { m.captureFolders() }) { Text("Capture folders (no names)") } }
+        }
         item { Text("Newest first. The zip holds the last 7 days, even after Clear.", fontSize = 12.sp) }
         items(SpikeLog.lines) { Text(it, fontFamily = FontFamily.Monospace, fontSize = 11.sp) }
     }
@@ -406,7 +382,7 @@ private fun SpikeScreen(m: SpikeModel) {
         Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        item { Text("dsm-client spike (step 3c), by ${m.route ?: "nothing yet"}", Modifier.padding(top = 16.dp)) }
+        item { Text("dsm-client spike (step 4b), by ${m.route ?: "nothing yet"}", Modifier.padding(top = 16.dp)) }
         if (!m.loggedIn) item { LoginForm(m) }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
