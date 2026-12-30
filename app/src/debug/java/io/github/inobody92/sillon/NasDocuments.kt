@@ -20,7 +20,6 @@ import android.system.OsConstants
 import io.github.anderewrey.dsmclient.DsmClient
 import io.github.anderewrey.dsmclient.Song
 import kotlinx.coroutines.runBlocking
-import org.json.JSONObject
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
@@ -201,29 +200,17 @@ class NasDocuments : DocumentsProvider() {
 
     private suspend fun listFolder(dsm: DsmClient, dir: String?, id: String) = buildList {
         do {
-            val data = SharedNas.rawCall(dsm, "folder", FolderCapture.list(dir, size, 1000)).data()
-            val page = data.optJSONArray("items") ?: break
-            for (i in 0 until page.length()) add(folderItem(page.getJSONObject(i), id))
-        } while (page.length() > 0 && size < data.optInt("total"))
+            val page = dsm.listFolder(dir, size.toUInt(), 1000u)
+            page.folders.forEach { add(folder("dir/${it.id}", it.name)) }
+            page.songs.forEach { add(fileOf(it, id)) }
+        } while (page.folders.size + page.songs.size > 0 && size < page.total.toInt())
     }
 
-    private fun folderItem(json: JSONObject, parent: String): Item {
-        val id = json.getString("id")
-        val file = json.optString("path").trimEnd('/').substringAfterLast('/')
-        if (json.optString("type") == "folder" || id.startsWith("dir_")) return folder("dir/$id", file.ifEmpty { json.optString("title", id) })
-        val more = json.optJSONObject("additional")
-        val tag = more?.optJSONObject("song_tag") ?: JSONObject()
-        val audio = more?.optJSONObject("song_audio") ?: JSONObject()
-        return Item(
-            id = "song/$id/$parent",
-            name = file.ifEmpty { "$id.mp3" },
-            mime = mimeOf(file.substringAfterLast('.', "mp3")),
-            size = audio.optLong("filesize").takeIf { it > 0 },
-            tags = tags(
-                json.optString("title").ifEmpty { file.substringBeforeLast('.') }, tag.optString("artist"),
-                tag.optString("album"), tag.optString("album_artist"), audio.optLong("duration"),
-            ),
-        )
+    /** Under the name of its file. */
+    private fun fileOf(song: Song, parent: String): Item {
+        val file = song.path.substringAfterLast('/').ifEmpty { "${song.id}.mp3" }
+        val tags = tags(song.title, song.artist, song.album, song.albumArtist, song.durationSeconds.toLong())
+        return Item("song/${song.id}/$parent", file, mimeOf(file.substringAfterLast('.', "mp3")), song.fileSize?.toLong(), tags)
     }
 
     private fun song(song: Song, parent: String, numbered: Boolean): Item {

@@ -76,8 +76,7 @@ object SharedNas {
     }
 
     /**
-     * An Audio Station call that dsm-client does not have yet, with its session. Trial only: it goes to dsm-client
-     * once a capture says how DSM answers. Returns the whole response.
+     * An Audio Station call as DSM answers it, with the session of dsm-client. For [FolderCapture] only.
      */
     suspend fun rawCall(dsm: DsmClient, cgi: String, params: Map<String, String>): RawResponse {
         val first = rawCallOnce(dsm, cgi, params)
