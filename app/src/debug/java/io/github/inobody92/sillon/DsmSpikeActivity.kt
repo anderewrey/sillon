@@ -126,7 +126,7 @@ class SpikeModel(app: Application) : AndroidViewModel(app) {
     val songs = mutableStateListOf<Song>()
     var playing by mutableStateOf<String?>(null)
         private set
-    var showLog by mutableStateOf(false)
+    var showDebug by mutableStateOf(false)
     var quickConnectId by mutableStateOf(prefs.getString("qc_id", null) ?: "")
 
     @Volatile private var client: DsmClient? = null
@@ -467,8 +467,8 @@ class SpikeModel(app: Application) : AndroidViewModel(app) {
 }
 
 @Composable
-private fun LogScreen(m: SpikeModel) {
-    BackHandler { m.showLog = false }
+private fun DebugScreen(m: SpikeModel) {
+    BackHandler { m.showDebug = false }
     val context = LocalContext.current
     LazyColumn(
         Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 16.dp),
@@ -476,9 +476,9 @@ private fun LogScreen(m: SpikeModel) {
     ) {
         item {
             Row(Modifier.padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { m.saveLog(context) }) { Text("Download") }
-                OutlinedButton(onClick = { SpikeLog.lines.clear() }) { Text("Clear") }
-                OutlinedButton(onClick = { m.showLog = false }) { Text("Back") }
+                Button(onClick = { m.saveLog(context) }) { Text("Download log") }
+                OutlinedButton(onClick = { SpikeLog.lines.clear() }) { Text("Clear log") }
+                OutlinedButton(onClick = { m.showDebug = false }) { Text("Back") }
             }
         }
         item { Field("QuickConnect ID (sent to Synology)", m.quickConnectId, KeyboardType.Uri) { m.quickConnectId = it } }
@@ -495,8 +495,8 @@ private fun LogScreen(m: SpikeModel) {
 
 @Composable
 private fun SpikeScreen(m: SpikeModel) {
-    if (m.showLog) {
-        LogScreen(m)
+    if (m.showDebug) {
+        DebugScreen(m)
         return
     }
     BackHandler(enabled = m.album != null) { m.album = null }
@@ -525,7 +525,7 @@ private fun SpikeScreen(m: SpikeModel) {
                 if (m.album != null) OutlinedButton(onClick = { m.album = null }) { Text("Albums") }
             }
         }
-        item { OutlinedButton(onClick = { m.showLog = true }) { Text("Log") } }
+        item { OutlinedButton(onClick = { m.showDebug = true }) { Text("Debug") } }
         items(SpikeLog.lines.take(if (m.loggedIn) 6 else 40)) {
             Text(it, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
         }
