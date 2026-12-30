@@ -6,7 +6,7 @@ D=$3; mkdir -p "$D"; R=repos/anderewrey/sillon/actions
 until r=$(gh api "$R/runs?head_sha=$1&event=push" --jq '.workflow_runs[0]|select(.status=="completed").id') && [ -n "$r" ]; do sleep 20; done
 gh api $R/runs/$r --jq '"run \(.id) \(.conclusion)"'
 if [ "$(gh api $R/runs/$r --jq .conclusion)" != success ]; then j=$(gh api $R/runs/$r/jobs --jq '.jobs[0].id'); gh api $R/jobs/$j/logs | cut -c30- | grep -E "^e: |rror:|went wrong" -A3 | head -30; exit; fi
-id=$(gh api $R/runs/$r/artifacts --jq '.artifacts[]|select(.name=="sillon-debug-apk").id'); gh api $R/artifacts/$id/zip > $D/a.zip; unzip -oq $D/a.zip -d $D; mv $D/app-debug.apk $D/$2
+id=$(gh api $R/runs/$r/artifacts --jq '.artifacts[]|select(.name|endswith(".apk")).id'); gh api $R/artifacts/$id/zip > $D/$2
 python3 -I - $D/$2 <<'PY'
 import sys,struct,hashlib
 d=open(sys.argv[1],'rb').read(); e=d.rfind(b'PK\x05\x06'); cd=struct.unpack('<I',d[e+16:e+20])[0]
