@@ -24,6 +24,7 @@ import java.util.zip.ZipOutputStream
  */
 object SpikeLog {
     private const val MAX_LINES = 2000
+    private const val MAX_SHOWN = 500 // On the screen. The file has it all.
     private const val KEEP_DAYS = 7L
     private val TIME = DateTimeFormatter.ofPattern("HH:mm:ss.SSS")
     private val STAMP = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")
@@ -62,7 +63,7 @@ object SpikeLog {
         val line = "${now.format(TIME)}  ${message.replace(SESSION_ID, "$1***")}"
         dir?.let { runCatching { File(it, "${now.toLocalDate()}.txt").appendText(line + "\n") } }
         main.post {
-            lines.add(0, line)
+            lines.add(0, line.take(MAX_SHOWN))
             if (lines.size > MAX_LINES) lines.removeAt(lines.lastIndex)
         }
     }

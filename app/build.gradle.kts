@@ -81,6 +81,11 @@ android {
             jniLibs.srcDir(File(dsmClientDir, "jniLibs"))
             java.srcDir(File(dsmClientDir, "kotlin"))
         }
+        // SENSITIVE when on: the log then tells the real names of folders and files. See PlayerTrace.
+        getByName("debug") {
+            val trace = providers.gradleProperty("tracePlayers").getOrElse("false").toBoolean()
+            java.srcDir(if (trace) "src/traceOn/java" else "src/traceOff/java")
+        }
     }
     testOptions {
         // Les classes Android (Log, Uri…) renvoient des valeurs neutres dans les tests exécutés sur l'ordinateur.

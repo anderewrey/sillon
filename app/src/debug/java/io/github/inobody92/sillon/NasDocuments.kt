@@ -1,8 +1,10 @@
 package io.github.inobody92.sillon
 
 import android.content.Context
+import android.content.res.AssetFileDescriptor
 import android.database.Cursor
 import android.database.MatrixCursor
+import android.graphics.Point
 import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.Handler
@@ -38,6 +40,7 @@ class NasDocuments : DocumentsProvider() {
         val start = SystemClock.elapsedRealtime()
         nas { list(it, parent.key) }.also {
             SpikeLog.add("documents: ${it.size} items in ${SystemClock.elapsedRealtime() - start} ms for $callingPackage")
+            PlayerTrace.note { "the NAS lists \"${parent.id}\": ${it.joinToString(" | ") { item -> if (item.folder) item.name + "/" else item.name }}" }
         }
     }
 
@@ -47,6 +50,7 @@ class NasDocuments : DocumentsProvider() {
         val columns = projection ?: arrayOf(
             Root.COLUMN_ROOT_ID, Root.COLUMN_DOCUMENT_ID, Root.COLUMN_TITLE, Root.COLUMN_SUMMARY, Root.COLUMN_FLAGS, Root.COLUMN_ICON,
         )
+        PlayerTrace.note { "$callingPackage asks for the roots" }
         return MatrixCursor(columns).apply {
             newRow().add(Root.COLUMN_ROOT_ID, "nas")
                 .add(Root.COLUMN_DOCUMENT_ID, ROOT)
@@ -60,27 +64,40 @@ class NasDocuments : DocumentsProvider() {
     // Trial: whoever may open one folder may open them all, read only.
     override fun isChildDocument(parentDocumentId: String, documentId: String) = true
 
-    override fun getDocumentType(documentId: String) = find(documentId).mime
+    override fun getDocumentType(documentId: String): String =
+        PlayerTrace.call(callingPackage, { "type of \"$documentId\"" }, { it }) { find(documentId).mime }
 
     override fun queryDocument(documentId: String, projection: Array<out String>?): Cursor =
-        MatrixCursor(projection ?: COLUMNS).apply { add(find(documentId)) }
-
-    override fun queryChildDocuments(parentDocumentId: String, projection: Array<out String>?, sortOrder: String?): Cursor {
-        val cursor = MatrixCursor(projection ?: COLUMNS)
-        try {
-            tree.children(find(parentDocumentId)).forEach { cursor.add(it) }
-        } catch (e: IOException) {
-            // Shown by Android's file picker.
-            cursor.extras = Bundle().apply { putString(DocumentsContract.EXTRA_ERROR, e.message) }
+        PlayerTrace.call(callingPackage, { "about \"$documentId\", ${asked(projection)}" }, { "answered" }) {
+            MatrixCursor(projection ?: COLUMNS).apply { add(find(documentId)) }
         }
-        return cursor
-    }
 
-    override fun openDocument(documentId: String, mode: String, signal: CancellationSignal?): ParcelFileDescriptor {
+    override fun queryChildDocuments(parentDocumentId: String, projection: Array<out String>?, sortOrder: String?): Cursor =
+        PlayerTrace.call(
+            callingPackage, { "list \"$parentDocumentId\", ${asked(projection)}" },
+            { "${it.count} items ${it.extras?.getString(DocumentsContract.EXTRA_ERROR).orEmpty()}" },
+        ) {
+            val cursor = MatrixCursor(projection ?: COLUMNS)
+            try {
+                tree.children(find(parentDocumentId)).forEach { cursor.add(it) }
+            } catch (e: IOException) {
+                // Shown by Android's file picker.
+                cursor.extras = Bundle().apply { putString(DocumentsContract.EXTRA_ERROR, e.message) }
+            }
+            cursor
+        }
+
+    private fun asked(projection: Array<out String>?) = "columns ${projection?.joinToString(",") ?: "by default"}"
+
+    override fun openDocument(documentId: String, mode: String, signal: CancellationSignal?): ParcelFileDescriptor =
+        PlayerTrace.call(callingPackage, { "open \"$documentId\", mode $mode" }, { "opened" }) { open(documentId, mode) }
+
+    private fun open(documentId: String, mode: String): ParcelFileDescriptor {
         if (mode != "r") throw FileNotFoundException("read only")
         val item = find(documentId)
         if (item.folder) throw FileNotFoundException("not a song")
         val song = item.key
+        val caller = callingPackage
         val context = context!!
         SpikeLog.init(context)
         SpikeLog.add("documents: open $song for $callingPackage")
@@ -95,11 +112,15 @@ class NasDocuments : DocumentsProvider() {
         val callback = object : ProxyFileDescriptorCallback() {
             private var bytes = 0L
             private var asked = false
+            private val reads = PlayerTrace.Reads()
 
             override fun onGetSize() = attempt { reader.size }
 
             override fun onRead(offset: Long, size: Int, data: ByteArray): Int = attempt {
-                reader.read(offset, size, data).also { bytes += it }
+                reader.read(offset, size, data).also {
+                    bytes += it
+                    reads.add(offset, it)
+                }
             }
 
             private fun <T> attempt(work: () -> T): T {
@@ -118,6 +139,7 @@ class NasDocuments : DocumentsProvider() {
 
             override fun onRelease() {
                 SpikeLog.add("documents: close $song, $bytes bytes read, ${reader.downloaded} downloaded, blocks ${reader.places}")
+                PlayerTrace.note { "$caller closes \"$documentId\" ($song), ${item.size} bytes long, reads $reads" }
                 reader.close()
                 thread.quitSafely()
             }
@@ -131,6 +153,43 @@ class NasDocuments : DocumentsProvider() {
             throw FileNotFoundException("no file descriptor: ${e.message}")
         }
     }
+
+    // -- What this provider does not offer: only to see in the log that a player asks for it.
+
+    override fun openDocumentThumbnail(documentId: String, sizeHint: Point?, signal: CancellationSignal?): AssetFileDescriptor? =
+        PlayerTrace.call(callingPackage, { "cover of \"$documentId\", size $sizeHint" }, { "$it" }) {
+            super.openDocumentThumbnail(documentId, sizeHint, signal)
+        }
+
+    override fun openTypedDocument(documentId: String, mimeTypeFilter: String, opts: Bundle?, signal: CancellationSignal?): AssetFileDescriptor =
+        PlayerTrace.call(callingPackage, { "open \"$documentId\" as $mimeTypeFilter" }, { "opened" }) {
+            super.openTypedDocument(documentId, mimeTypeFilter, opts, signal)
+        }
+
+    override fun findDocumentPath(parentDocumentId: String?, childDocumentId: String): DocumentsContract.Path =
+        PlayerTrace.call(callingPackage, { "path of \"$childDocumentId\" under \"$parentDocumentId\"" }) {
+            super.findDocumentPath(parentDocumentId, childDocumentId)
+        }
+
+    override fun querySearchDocuments(rootId: String, query: String, projection: Array<out String>?): Cursor =
+        PlayerTrace.call(callingPackage, { "search \"$query\"" }) { super.querySearchDocuments(rootId, query, projection) }
+
+    override fun queryRecentDocuments(rootId: String, projection: Array<out String>?): Cursor =
+        PlayerTrace.call(callingPackage, { "recent documents" }) { super.queryRecentDocuments(rootId, projection) }
+
+    override fun getDocumentMetadata(documentId: String): Bundle? =
+        PlayerTrace.call(callingPackage, { "metadata of \"$documentId\"" }) { super.getDocumentMetadata(documentId) }
+
+    override fun createDocument(parentDocumentId: String, mimeType: String, displayName: String): String =
+        PlayerTrace.call(callingPackage, { "create \"$displayName\" in \"$parentDocumentId\"" }) {
+            super.createDocument(parentDocumentId, mimeType, displayName)
+        }
+
+    override fun renameDocument(documentId: String, displayName: String): String? =
+        PlayerTrace.call(callingPackage, { "rename \"$documentId\" to \"$displayName\"" }) { super.renameDocument(documentId, displayName) }
+
+    override fun deleteDocument(documentId: String) =
+        PlayerTrace.call(callingPackage, { "delete \"$documentId\"" }) { super.deleteDocument(documentId) }
 
     // -- What the NAS holds, by key: `folders`, `dir/<id>`, `albums`, `album/<name>/<artist>`, `mix`, or a song's id.
 
