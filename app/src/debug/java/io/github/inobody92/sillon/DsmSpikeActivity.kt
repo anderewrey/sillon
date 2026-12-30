@@ -1,7 +1,6 @@
 package io.github.inobody92.sillon
 
 import android.app.Application
-import android.content.ClipboardManager
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
@@ -453,24 +452,17 @@ private fun SpikeScreen(m: SpikeModel) {
     }
 }
 
+/** A code from an authenticator: `HintConstants.AUTOFILL_HINT_2FA_APP_OTP`, which Compose does not name. */
+private val OTP_CODE = ContentType("2faAppOTPCode")
+
 @Composable
 private fun LoginForm(m: SpikeModel) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Field("NAS address or QuickConnect ID", m.nas, KeyboardType.Uri) { m.nas = it }
         Field("Account", m.account, KeyboardType.Email, ContentType.Username) { m.account = it }
         Field("Password (kept encrypted)", m.password, KeyboardType.Password, ContentType.Password) { m.password = it }
-        if (m.otpAsked) {
-            val context = LocalContext.current
-            Field("OTP code", m.otp, KeyboardType.Number, ContentType.SmsOtpCode) { m.otp = it }
-            // Bitwarden does not fill this field: it copies the code when it fills the password.
-            OutlinedButton(onClick = { m.otp = copiedCode(context) }) { Text("Paste the code") }
-        }
+        if (m.otpAsked) Field("OTP code", m.otp, KeyboardType.Number, OTP_CODE) { m.otp = it }
     }
-}
-
-private fun copiedCode(context: Context): String {
-    val copied = context.getSystemService(ClipboardManager::class.java).primaryClip?.getItemAt(0)?.text
-    return copied?.filter { it.isDigit() }?.take(8)?.toString().orEmpty()
 }
 
 @Composable
