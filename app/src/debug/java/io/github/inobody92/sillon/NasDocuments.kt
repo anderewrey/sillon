@@ -22,7 +22,6 @@ import io.github.anderewrey.dsmclient.Song
 import kotlinx.coroutines.runBlocking
 import java.io.FileNotFoundException
 import java.io.IOException
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Trial (step 4b, debug builds only): shows the NAS as a folder in Android's file picker, so that a music player can
@@ -31,17 +30,16 @@ import java.util.concurrent.ConcurrentHashMap
  * Besides the columns of a document it answers the ones of MediaStore (title, artist…), which Fermata asks of it.
  */
 class NasDocuments : DocumentsProvider() {
-    private class Item(
-        val id: String,
-        val name: String,
-        val mime: String,
-        val size: Long? = null,
-        val tags: Map<String, Any?> = emptyMap(),
-    )
+    private val root = folder(ROOT, "NAS (Sillon TEST)").copy(id = ROOT)
 
-    private class Listing(val items: List<Item>, val at: Long)
-
-    private val listings = ConcurrentHashMap<String, Listing>()
+    private val tree = NasTree(root, KEEP_MS, SystemClock::elapsedRealtime) { parent ->
+        if (parent === root) return@NasTree TOP
+        SpikeLog.init(context!!)
+        val start = SystemClock.elapsedRealtime()
+        nas { list(it, parent.key) }.also {
+            SpikeLog.add("documents: ${it.size} items in ${SystemClock.elapsedRealtime() - start} ms for $callingPackage")
+        }
+    }
 
     override fun onCreate() = true
 
@@ -70,7 +68,7 @@ class NasDocuments : DocumentsProvider() {
     override fun queryChildDocuments(parentDocumentId: String, projection: Array<out String>?, sortOrder: String?): Cursor {
         val cursor = MatrixCursor(projection ?: COLUMNS)
         try {
-            children(parentDocumentId).forEach { cursor.add(it) }
+            tree.children(find(parentDocumentId)).forEach { cursor.add(it) }
         } catch (e: IOException) {
             // Shown by Android's file picker.
             cursor.extras = Bundle().apply { putString(DocumentsContract.EXTRA_ERROR, e.message) }
@@ -80,8 +78,9 @@ class NasDocuments : DocumentsProvider() {
 
     override fun openDocument(documentId: String, mode: String, signal: CancellationSignal?): ParcelFileDescriptor {
         if (mode != "r") throw FileNotFoundException("read only")
-        val song = documentId.removePrefix("song/").substringBefore('/')
-        if (!documentId.startsWith("song/")) throw FileNotFoundException("not a song")
+        val item = find(documentId)
+        if (item.folder) throw FileNotFoundException("not a song")
+        val song = item.key
         val context = context!!
         SpikeLog.init(context)
         SpikeLog.add("documents: open $song for $callingPackage")
@@ -133,7 +132,7 @@ class NasDocuments : DocumentsProvider() {
         }
     }
 
-    // -- What the NAS holds. An id tells how to list or find again, since Android may stop this process at any time.
+    // -- What the NAS holds, by key: `folders`, `dir/<id>`, `albums`, `album/<name>/<artist>`, `mix`, or a song's id.
 
     /** Calls the NAS from one of the provider's own threads. */
     private fun <T> nas(work: suspend (DsmClient) -> T): T = try {
@@ -145,48 +144,24 @@ class NasDocuments : DocumentsProvider() {
         throw IOException(e::class.simpleName)
     }
 
-    private fun find(id: String): Item = when {
-        id == ROOT -> folder(ROOT, "NAS (Sillon TEST)")
-        else -> top.find { it.id == id } ?: run {
-            val parent = when {
-                id.startsWith("song/") -> id.substringAfter('/').substringAfter('/')
-                id.startsWith("album/") -> ALBUMS
-                // Its parent is not in the id. Only the name is missing.
-                else -> return listings.values.firstNotNullOfOrNull { l -> l.items.find { it.id == id } } ?: folder(id, "Dossier")
-            }
-            try {
-                children(parent).find { it.id == id }
-            } catch (e: IOException) {
-                throw FileNotFoundException(e.message)
-            } ?: throw FileNotFoundException("not on the NAS any more")
-        }
+    private fun find(id: String): NasItem = try {
+        tree.find(if (id == "folders") FOLDERS_NAME else id) // The id before v18: a player may have kept the folder.
+    } catch (e: FileNotFoundException) {
+        throw e
+    } catch (e: IOException) {
+        throw FileNotFoundException(e.message)
     }
 
-    private fun children(id: String): List<Item> {
-        if (id == ROOT) return top
-        listings[id]?.takeIf { SystemClock.elapsedRealtime() - it.at < KEEP_MS }?.let { return it.items }
-        // One listing at a time: a player asks for a whole folder's songs one by one.
-        synchronized(listings) {
-            listings[id]?.takeIf { SystemClock.elapsedRealtime() - it.at < KEEP_MS }?.let { return it.items }
-            SpikeLog.init(context!!)
-            val start = SystemClock.elapsedRealtime()
-            val items = distinct(nas { list(it, id) })
-            SpikeLog.add("documents: ${items.size} items in ${SystemClock.elapsedRealtime() - start} ms for $callingPackage")
-            listings[id] = Listing(items, SystemClock.elapsedRealtime())
-            return items
-        }
-    }
-
-    private suspend fun list(dsm: DsmClient, id: String): List<Item> = when {
-        id == FOLDERS -> listFolder(dsm, null, id)
-        id.startsWith("dir/") -> listFolder(dsm, id.removePrefix("dir/"), id)
+    private suspend fun list(dsm: DsmClient, id: String): List<NasItem> = when {
+        id == FOLDERS -> listFolder(dsm, null)
+        id.startsWith("dir/") -> listFolder(dsm, id.removePrefix("dir/"))
         id == ALBUMS -> albums(dsm).map { folder("album/${encode(it.name)}/${encode(it.albumArtist)}", listOf(it.albumArtist, it.name).filter(String::isNotEmpty).joinToString(" - ")) }
         id == MIX -> albums(dsm, MIX_SIZE).mapNotNull { album ->
-            dsm.listSongs(album.name, album.albumArtist, 0u, 1u).songs.firstOrNull()?.let { song(it, id, numbered = false) }
+            dsm.listSongs(album.name, album.albumArtist, 0u, 1u).songs.firstOrNull()?.let { song(it, numbered = false) }
         }
         id.startsWith("album/") -> {
             val (name, artist) = id.removePrefix("album/").split('/').map(::decode)
-            dsm.listSongs(name, artist, 0u, 1000u).songs.map { song(it, id, numbered = true) }
+            dsm.listSongs(name, artist, 0u, 1000u).songs.map { song(it, numbered = true) }
         }
         else -> throw FileNotFoundException("unknown folder")
     }
@@ -198,22 +173,22 @@ class NasDocuments : DocumentsProvider() {
         } while (page.albums.isNotEmpty() && size < page.total.toInt() && size < atMost)
     }
 
-    private suspend fun listFolder(dsm: DsmClient, dir: String?, id: String) = buildList {
+    private suspend fun listFolder(dsm: DsmClient, dir: String?) = buildList {
         do {
             val page = dsm.listFolder(dir, size.toUInt(), 1000u)
             page.folders.forEach { add(folder("dir/${it.id}", it.name)) }
-            page.songs.forEach { add(fileOf(it, id)) }
+            page.songs.forEach { add(fileOf(it)) }
         } while (page.folders.size + page.songs.size > 0 && size < page.total.toInt())
     }
 
     /** Under the name of its file. */
-    private fun fileOf(song: Song, parent: String): Item {
+    private fun fileOf(song: Song): NasItem {
         val file = song.path.substringAfterLast('/').ifEmpty { "${song.id}.mp3" }
         val tags = tags(song.title, song.artist, song.album, song.albumArtist, song.durationSeconds.toLong())
-        return Item("song/${song.id}/$parent", file, mimeOf(file.substringAfterLast('.', "mp3")), song.fileSize?.toLong(), tags)
+        return NasItem(song.id, file, mimeOf(file.substringAfterLast('.', "mp3")), size = song.fileSize?.toLong(), tags = tags)
     }
 
-    private fun song(song: Song, parent: String, numbered: Boolean): Item {
+    private fun song(song: Song, numbered: Boolean): NasItem {
         val extension = when (val codec = song.codec.lowercase()) {
             "aac", "alac", "" -> "m4a"
             "vorbis" -> "ogg"
@@ -222,7 +197,7 @@ class NasDocuments : DocumentsProvider() {
         val number = song.track?.takeIf { numbered }?.let { "%02d ".format(it.toInt()) }.orEmpty()
         val title = song.title.ifEmpty { song.id }
         val tags = tags(title, song.artist, song.album, song.albumArtist, song.durationSeconds.toLong())
-        return Item("song/${song.id}/$parent", "$number$title.$extension", mimeOf(extension), tags = tags)
+        return NasItem(song.id, "$number$title.$extension", mimeOf(extension), tags = tags)
     }
 
     private fun tags(title: String, artist: String, album: String, albumArtist: String, seconds: Long) = mapOf(
@@ -230,24 +205,7 @@ class NasDocuments : DocumentsProvider() {
         "album_artist" to albumArtist.ifEmpty { null }, "duration" to seconds * 1000,
     )
 
-    private fun folder(id: String, name: String) = Item(id, name, Document.MIME_TYPE_DIR)
-
-    /** A player may use names as identifiers: no slash, and no two alike in a folder. */
-    private fun distinct(items: List<Item>): List<Item> {
-        val seen = HashSet<String>()
-        return items.map { item ->
-            val plain = item.name.replace('/', '-')
-            var name = plain
-            var n = 2
-            while (!seen.add(name)) {
-                val dot = if (item.mime == Document.MIME_TYPE_DIR) -1 else plain.lastIndexOf('.')
-                name = if (dot > 0) "${plain.take(dot)} (${n++})${plain.drop(dot)}" else "$plain (${n++})"
-            }
-            Item(item.id, name, item.mime, item.size, item.tags)
-        }
-    }
-
-    private fun MatrixCursor.add(item: Item) {
+    private fun MatrixCursor.add(item: NasItem) {
         val row = newRow()
         row.add(Document.COLUMN_DOCUMENT_ID, item.id)
             .add(Document.COLUMN_DISPLAY_NAME, item.name)
@@ -269,15 +227,18 @@ class NasDocuments : DocumentsProvider() {
         else -> "audio/${extension.lowercase()}"
     }
 
-    private val top = listOf(folder(FOLDERS, "Dossiers"), folder(ALBUMS, "Albums"), folder(MIX, "Melange"))
-
     private companion object {
         const val ROOT = "root"
+        const val FOLDERS_NAME = "Dossiers"
         const val FOLDERS = "folders"
         const val ALBUMS = "albums"
         const val MIX = "mix"
         const val MIX_SIZE = 15
         const val KEEP_MS = 10 * 60_000L
+        val TOP = listOf(folder(FOLDERS, FOLDERS_NAME), folder(ALBUMS, "Albums"), folder(MIX, "Melange"))
+
+        fun folder(key: String, name: String) = NasItem(key, name, Document.MIME_TYPE_DIR, folder = true)
+
         val COLUMNS = arrayOf(
             Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE,
             Document.COLUMN_SIZE, Document.COLUMN_LAST_MODIFIED, Document.COLUMN_FLAGS,
