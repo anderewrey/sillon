@@ -9,8 +9,17 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      # Emplacement explicite : sinon il dépend de la configuration de la machine.
+      ANDROID_USER_HOME: /home/runner/.android
     steps:
       - uses: actions/checkout@v4
+
+      # Même clé de signature d'un build à l'autre : l'APK de test se met à jour sans désinstaller.
+      - uses: actions/cache@v4
+        with:
+          path: /home/runner/.android/debug.keystore
+          key: debug-keystore-v2
 
       - uses: actions/setup-java@v4
         with:
@@ -54,12 +63,6 @@ jobs:
 
       - name: Tests unitaires
         run: ./gradlew testDebugUnitTest --console=plain
-
-      # Même clé de signature d'un build à l'autre : l'APK de test se met à jour sans désinstaller.
-      - uses: actions/cache@v4
-        with:
-          path: ~/.android/debug.keystore
-          key: debug-keystore-v1
 
       - name: Compilation (debug)
         # Suffixe : l'APK de test s'installe à côté de Sillon.
