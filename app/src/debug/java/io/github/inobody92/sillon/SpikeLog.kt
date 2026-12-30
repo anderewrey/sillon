@@ -19,8 +19,8 @@ import java.util.zip.ZipOutputStream
 
 /**
  * What the test screen and dsm-client do, one file per day kept 7 days, saved as a zip. Same idea
- * as Bus Tracker's AppLog. Made to be sent to someone: names of NAS are masked before anything is
- * written, and dsm-client itself never logs a secret.
+ * as Bus Tracker's AppLog. Names and IPs of the NAS are written in full: for the developer's eyes,
+ * not for a public issue. Session ids are masked, and dsm-client itself never logs a secret.
  */
 object SpikeLog {
     private const val MAX_LINES = 2000
@@ -28,24 +28,12 @@ object SpikeLog {
     private val TIME = DateTimeFormatter.ofPattern("HH:mm:ss.SSS")
     private val STAMP = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")
 
-    /** Host names, wherever they come from (certificate errors name the NAS too). */
-    private val NAS_NAMES = Regex(
-        """[\w-]+(\.[\w-]+)*\.(synology\.me|myds\.me|diskstation\.me|dscloud\.\w+|i234\.me|quickconnect\.(to|cn))""" +
-            """|(?<=DnsName\(")[^"]+""",
-        RegexOption.IGNORE_CASE,
-    )
+    /** A session id opens the NAS to whoever has it. An error of the player could quote one. */
+    private val SESSION_ID = Regex("""(_sid=)[^&\s"]+""")
 
     private val main = Handler(Looper.getMainLooper())
     private var dir: File? = null
     private var build = ""
-
-    private val IPV4 = Regex("""(?<![\d.])\d{1,3}(\.\d{1,3}){3}(?![\d.])""")
-
-    /** The address the user typed: masked even if it is not a known kind of NAS name. */
-    @Volatile var host = ""
-
-    /** The QuickConnect ID the user typed. */
-    @Volatile var quickConnectId = ""
 
     /** Newest first. Changed on the main thread only. */
     val lines = mutableStateListOf<String>()
@@ -67,20 +55,11 @@ object SpikeLog {
         }
     }
 
-    /** Masks what identifies the NAS. Callable from any thread. */
-    fun add(message: String) {
-        var masked = message
-        if (host.isNotEmpty()) masked = masked.replace(host, "<nas>", ignoreCase = true)
-        masked = masked.replace(NAS_NAMES, "<nas>").replace(IPV4, "<ip>")
-        if (quickConnectId.isNotEmpty()) masked = masked.replace(quickConnectId, "<id>", ignoreCase = true)
-        addMasked(masked)
-    }
-
-    /** For a text already masked in its own way, such as the reports of the probe. */
+    /** Callable from any thread. */
     @Synchronized
-    fun addMasked(masked: String) {
+    fun add(message: String) {
         val now = LocalDateTime.now()
-        val line = "${now.format(TIME)}  $masked"
+        val line = "${now.format(TIME)}  ${message.replace(SESSION_ID, "$1***")}"
         dir?.let { runCatching { File(it, "${now.toLocalDate()}.txt").appendText(line + "\n") } }
         main.post {
             lines.add(0, line)

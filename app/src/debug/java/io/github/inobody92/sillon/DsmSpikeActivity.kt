@@ -69,13 +69,17 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.net.URL
+import java.security.MessageDigest
+import java.security.cert.X509Certificate
 import javax.net.ssl.HttpsURLConnection
+import org.json.JSONArray
+import org.json.JSONException
+import org.json.JSONObject
 
 /**
- * dsm-client spike, step 2 (debug builds only): log in once, pick an album, play a song straight
- * from the NAS, and survive the end of the session ("Kill session" closes it behind the library's
- * back). Shows timings and the library's log lines. The NAS address is masked in the log so that
- * screenshots can be shared.
+ * dsm-client spike (debug builds only): log in once, pick an album, play a song straight from the
+ * NAS, survive the end of the session ("Kill session" closes it behind the library's back), and
+ * probe the addresses QuickConnect gives. Everything goes to [SpikeLog].
  */
 class DsmSpikeActivity : ComponentActivity() {
     private val model: SpikeModel by viewModels()
@@ -211,7 +215,6 @@ class SpikeModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun connect(): DsmClient {
-        SpikeLog.host = Uri.parse(url.trim()).host.orEmpty()
         val app = getApplication<Application>()
         DsmAndroid.init(app)
         client?.close()
@@ -300,17 +303,22 @@ class SpikeModel(app: Application) : AndroidViewModel(app) {
     fun probe() = start("probe") {
         val id = quickConnectId.trim()
         prefs.edit().putString("qc_id", id).apply()
-        SpikeLog.quickConnectId = id
         DsmAndroid.init(getApplication())
         add("probe: on ${network()}")
         val found = probeQuickConnect(id)
-        for (address in found) SpikeLog.addMasked("probe: ${address.kind}: ${address.report}")
+        for (address in found) add("probe: ${address.kind}: ${address.report}")
         for (address in found) {
             add("probe: ${address.kind}: Android client: ${androidGet(address.url)}")
             address.pingPath?.let {
                 add("probe: ${address.kind}: Android client, as the web portal does: ${portalGet(address.url, it)}")
             }
         }
+        for (address in found) add("probe: ${address.kind}: certificate: ${certificate(address.url)}")
+        // One address at a time, a new connection each: where does the time go?
+        for (round in 1..2) {
+            for (address in found) add("probe: ${address.kind}: alone, round $round: ${timings(address.url)}")
+        }
+        for (asList in listOf(false, true)) add("probe: smartdns, asked ${if (asList) "as a list" else "alone"}: ${smartDns(id, asList)}")
         "${found.size} addresses tried"
     }
 
@@ -322,6 +330,72 @@ class SpikeModel(app: Application) : AndroidViewModel(app) {
             "mobile data".takeIf { now.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) },
             "VPN".takeIf { now.hasTransport(NetworkCapabilities.TRANSPORT_VPN) },
         ).joinToString(" + ").ifEmpty { "another network" }
+    }
+
+    /** Whoever holds the key of this certificate can read everything: the NAS, or Synology's relay? */
+    private suspend fun certificate(base: String) = report {
+        val connection = URL(base + SHORT_LIST).openConnection() as HttpsURLConnection
+        connection.connectTimeout = 5_000
+        connection.readTimeout = 5_000
+        try {
+            connection.connect()
+            val certificate = connection.serverCertificates.first() as X509Certificate
+            val key = MessageDigest.getInstance("SHA-256").digest(certificate.publicKey.encoded)
+            val names = certificate.subjectAlternativeNames.orEmpty().map { it[1] }
+            "names $names, issued by ${certificate.issuerX500Principal.name}, " +
+                "key ${key.take(8).joinToString("") { "%02x".format(it) }}"
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private suspend fun timings(base: String): String {
+        val rust = try {
+            DsmClient(base, null, null).use { nas ->
+                val start = SystemClock.elapsedRealtimeNanos()
+                nas.discover()
+                val first = msSince(start)
+                nas.discover()
+                "%.0f ms then %.0f ms".format(first, msSince(start) - first)
+            }
+        } catch (e: DsmException) {
+            return "FAILED, ${e::class.simpleName} ${e.message.orEmpty()}"
+        }
+        val close = mapOf("Connection" to "close")
+        val short = report { get(base + SHORT_LIST, close).second.substringAfterLast(", ") }
+        val full = report { get(base + FULL_LIST, close).second.substringAfterLast(", ") }
+        return "dsm-client, full list: $rust; Android, short list: $short, full list: $full"
+    }
+
+    /** The capture asked for a list of two services, dsm-client asks for one: is that why names are missing? */
+    private suspend fun smartDns(id: String, asList: Boolean) = report {
+        fun question(service: String) = JSONObject(
+            mapOf(
+                "version" to 1, "command" to "get_server_info", "id" to service, "serverID" to id,
+                "stop_when_error" to false, "stop_when_success" to false, "is_gofile" to false, "path" to "",
+            ),
+        )
+        val body = when {
+            asList -> JSONArray(listOf(question("dsm_portal_https"), question("dsm_portal"))).toString()
+            else -> question("dsm_portal_https").toString()
+        }
+        val connection = URL("https://global.quickconnect.to/Serv.php").openConnection() as HttpsURLConnection
+        connection.connectTimeout = 10_000
+        connection.readTimeout = 10_000
+        connection.doOutput = true
+        connection.setRequestProperty("Content-Type", "application/json")
+        try {
+            connection.outputStream.use { it.write(body.toByteArray()) }
+            val answer = connection.inputStream.use { it.readBytes() }.decodeToString()
+            try {
+                val first = if (asList) JSONArray(answer).getJSONObject(0) else JSONObject(answer)
+                "errno ${first.opt("errno")}, ${first.opt("smartdns")}"
+            } catch (e: JSONException) {
+                "not the expected JSON: ${e.message.orEmpty().take(200)}"
+            }
+        } finally {
+            connection.disconnect()
+        }
     }
 
     private suspend fun androidGet(base: String) = report { get(base + SHORT_LIST, emptyMap()).second }
@@ -336,12 +410,11 @@ class SpikeModel(app: Application) : AndroidViewModel(app) {
             get(base + SHORT_LIST, headers + ("Cookie" to cookies.joinToString("; "))).second
     }
 
-    /** The error's class only: its message can quote the address. */
     private suspend fun report(work: () -> String) = withContext(Dispatchers.IO) {
         try {
             work()
         } catch (e: IOException) {
-            "FAILED, ${e::class.simpleName}"
+            "FAILED, ${e::class.simpleName} ${e.message.orEmpty()}"
         }
     }
 
@@ -389,6 +462,7 @@ class SpikeModel(app: Application) : AndroidViewModel(app) {
         /** Asks for one API only: also tells whether `query.cgi` accepts a short list. */
         const val SHORT_LIST =
             "/webapi/query.cgi?api=SYNO.API.Info&version=1&method=query&query=SYNO.API.Auth"
+        const val FULL_LIST = "/webapi/query.cgi?api=SYNO.API.Info&version=1&method=query&query=all"
     }
 }
 
