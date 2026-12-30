@@ -42,13 +42,13 @@ jobs:
         working-directory: .dsm-client-src
         run: |
           rustup show active-toolchain || rustup toolchain install
-          rustup target add aarch64-linux-android x86_64-linux-android
+          rustup target add aarch64-linux-android
           cargo install cargo-ndk --locked
 
       - name: Compilation de dsm-client
         run: |
           export ANDROID_NDK_HOME="$ANDROID_NDK_ROOT"
-          scripts/build-dsm-client.sh .dsm-client-src arm64-v8a x86_64
+          scripts/build-dsm-client.sh .dsm-client-src arm64-v8a
 
       - uses: gradle/actions/setup-gradle@v4
 
@@ -56,12 +56,16 @@ jobs:
         run: ./gradlew testDebugUnitTest --console=plain
 
       - name: Compilation (debug)
-        run: ./gradlew assembleDebug --console=plain
+        # Suffixe : l'APK de test s'installe à côté de Sillon.
+        run: ./gradlew assembleDebug -PappIdSuffix=.dsm --console=plain
 
+      # Lente et utile seulement aux mesures : lancer le workflow à la main.
       - name: Compilation (release non signée, pour les mesures)
+        if: github.event_name == 'workflow_dispatch'
         run: ./gradlew assembleRelease --console=plain
 
       - name: Mesures dsm-client
+        if: github.event_name == 'workflow_dispatch'
         run: |
           readelf="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
           {

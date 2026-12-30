@@ -9,7 +9,7 @@ set -euo pipefail
 
 src="$(cd "${1:?path to dsm-client checkout}" && pwd)"
 shift
-if [ $# -eq 0 ]; then set -- arm64-v8a x86_64; fi
+if [ $# -eq 0 ]; then set -- arm64-v8a; fi  # add x86_64 for an emulator
 abis=("$@")
 
 here="$(cd "$(dirname "$0")/.." && pwd)"
@@ -26,7 +26,7 @@ for abi in "${abis[@]}"; do targets+=(-t "$abi"); done
 (cd "$src" && cargo ndk --platform 26 "${targets[@]}" -o "$out/jniLibs" build -p dsm-ffi --release)
 
 first_lib="$(find "$out/jniLibs" -name libdsm_ffi.so | head -n 1)"
-(cd "$src" && cargo run -q --release -p uniffi-bindgen -- generate \
+(cd "$src" && cargo run -q -p uniffi-bindgen -- generate \
     --library "$first_lib" --language kotlin --no-format --out-dir "$out/kotlin")
 # Symbols were only needed to generate the bindings.
 strip="$(echo "$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/bin/llvm-strip)"
