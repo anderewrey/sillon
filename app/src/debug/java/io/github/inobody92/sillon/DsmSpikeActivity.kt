@@ -178,6 +178,7 @@ class SpikeModel(app: Application) : AndroidViewModel(app) {
             }
 
             override fun onPlaybackStateChanged(state: Int) {
+                if (state == Player.STATE_BUFFERING) add("player: waiting for music at ${currentPosition / 1000} s")
                 if (state == Player.STATE_ENDED) add("end of the song")
             }
         })
@@ -314,6 +315,13 @@ class SpikeModel(app: Application) : AndroidViewModel(app) {
         player.play()
     }
 
+    fun skip() {
+        pressedPlay = SystemClock.elapsedRealtimeNanos()
+        val target = player.currentPosition + 60_000
+        add("skip to ${target / 1000} s")
+        player.seekTo(target)
+    }
+
     fun stop() {
         player.stop()
         playing = null
@@ -407,6 +415,7 @@ private fun SpikeScreen(m: SpikeModel) {
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (m.playing != null) Button(onClick = { m.stop() }) { Text("Stop") }
+                if (m.playing != null) OutlinedButton(onClick = { m.skip() }) { Text("+60 s") }
                 if (m.album != null) OutlinedButton(onClick = { m.album = null }) { Text("Albums") }
             }
         }
