@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -287,6 +288,16 @@ class SpikeModel(app: Application) : AndroidViewModel(app) {
         playing = null
     }
 
+    fun saveLog(context: Context) {
+        val message = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            "Needs Android 10"
+        } else {
+            runCatching { "Saved in Downloads: ${SpikeLog.saveToDownloads(context)}" }
+                .getOrElse { "Not saved: ${it.message}" }
+        }
+        Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+    }
+
     fun cancel() = job?.cancel()
 
     override fun onCleared() {
@@ -309,7 +320,7 @@ private fun LogScreen(m: SpikeModel) {
     ) {
         item {
             Row(Modifier.padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { SpikeLog.share(context) }) { Text("Share zip") }
+                Button(onClick = { m.saveLog(context) }) { Text("Download") }
                 OutlinedButton(onClick = { SpikeLog.lines.clear() }) { Text("Clear") }
                 OutlinedButton(onClick = { m.showLog = false }) { Text("Back") }
             }

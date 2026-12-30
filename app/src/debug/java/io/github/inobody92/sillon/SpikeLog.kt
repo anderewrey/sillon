@@ -1,13 +1,16 @@
 package io.github.inobody92.sillon
 
+import android.content.ContentValues
 import android.content.Context
-import android.content.Intent
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.provider.MediaStore
+import androidx.annotation.RequiresApi
 import androidx.compose.runtime.mutableStateListOf
-import androidx.core.content.FileProvider
 import java.io.File
+import java.io.IOException
+import java.io.OutputStream
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
@@ -15,7 +18,7 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 /**
- * What the test screen and dsm-client do, one file per day kept 7 days, shared as a zip. Same idea
+ * What the test screen and dsm-client do, one file per day kept 7 days, saved as a zip. Same idea
  * as Bus Tracker's AppLog. Made to be sent to someone: names of NAS are masked before anything is
  * written, and dsm-client itself never logs a secret.
  */
@@ -72,28 +75,31 @@ object SpikeLog {
         }
     }
 
-    /** Writes every kept day into one zip and opens the share sheet. */
-    fun share(context: Context) {
-        val folder = File(context.cacheDir, "shared-logs").apply { deleteRecursively(); mkdirs() }
-        val zip = File(folder, "dsm-client-log-${LocalDateTime.now().format(STAMP)}.zip")
-        synchronized(this) {
-            ZipOutputStream(zip.outputStream()).use { out ->
-                out.putNextEntry(ZipEntry("build.txt"))
-                out.write("$build\n".toByteArray())
-                out.closeEntry()
-                for (file in dir?.listFiles()?.sortedBy { it.name }.orEmpty()) {
-                    out.putNextEntry(ZipEntry(file.name))
-                    file.inputStream().use { it.copyTo(out) }
-                    out.closeEntry()
-                }
-            }
+    /** Writes every kept day into one zip in the Downloads folder. Returns its name. */
+    @RequiresApi(Build.VERSION_CODES.Q)
+    fun saveToDownloads(context: Context): String {
+        val name = "dsm-client-log-${LocalDateTime.now().format(STAMP)}.zip"
+        val resolver = context.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, name)
+            put(MediaStore.Downloads.MIME_TYPE, "application/zip")
         }
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.logs", zip)
-        val send = Intent(Intent.ACTION_SEND)
-            .setType("application/zip")
-            .putExtra(Intent.EXTRA_STREAM, uri)
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        send.clipData = android.content.ClipData.newRawUri(zip.name, uri)
-        context.startActivity(Intent.createChooser(send, zip.name))
+        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            ?: throw IOException("Downloads refused the file")
+        val output = resolver.openOutputStream(uri) ?: throw IOException("Downloads cannot be written")
+        output.use { writeZip(it) }
+        return name
+    }
+
+    @Synchronized
+    private fun writeZip(output: OutputStream) = ZipOutputStream(output).use { zip ->
+        zip.putNextEntry(ZipEntry("build.txt"))
+        zip.write("$build\n".toByteArray())
+        zip.closeEntry()
+        for (file in dir?.listFiles()?.sortedBy { it.name }.orEmpty()) {
+            zip.putNextEntry(ZipEntry(file.name))
+            file.inputStream().use { it.copyTo(zip) }
+            zip.closeEntry()
+        }
     }
 }
