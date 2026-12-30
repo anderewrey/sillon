@@ -3,11 +3,13 @@ package io.github.inobody92.sillon
 import android.app.Application
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -26,6 +28,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -35,6 +38,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -51,14 +55,15 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import io.github.anderewrey.dsmclient.Album
 import io.github.anderewrey.dsmclient.DsmAndroid
 import io.github.anderewrey.dsmclient.DsmClient
 import io.github.anderewrey.dsmclient.DsmException
 import io.github.anderewrey.dsmclient.LogLevel
 import io.github.anderewrey.dsmclient.Logger
+import io.github.anderewrey.dsmclient.Route
 import io.github.anderewrey.dsmclient.Song
-import io.github.anderewrey.dsmclient.probeQuickConnect
 import io.github.inobody92.sillon.ui.SillonTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -69,17 +74,11 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.net.URL
-import java.security.MessageDigest
-import java.security.cert.X509Certificate
-import javax.net.ssl.HttpsURLConnection
-import org.json.JSONArray
-import org.json.JSONException
-import org.json.JSONObject
 
 /**
  * dsm-client spike (debug builds only): log in once, pick an album, play a song straight from the
- * NAS, survive the end of the session ("Kill session" closes it behind the library's back), and
- * probe the addresses QuickConnect gives. Everything goes to [SpikeLog].
+ * NAS, survive the end of the session ("Kill session" closes it behind the library's back) and the
+ * change of network. Everything goes to [SpikeLog].
  */
 class DsmSpikeActivity : ComponentActivity() {
     private val model: SpikeModel by viewModels()
@@ -97,6 +96,8 @@ class DsmSpikeActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         SpikeLog.init(applicationContext)
+        // Without a media service, Android cuts the network of an app that leaves the screen.
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         setContent {
             SillonTheme(dark = isSystemInDarkTheme()) {
                 Surface(Modifier.fillMaxSize()) { SpikeScreen(model) }
@@ -127,7 +128,14 @@ class SpikeModel(app: Application) : AndroidViewModel(app) {
     var playing by mutableStateOf<String?>(null)
         private set
     var showDebug by mutableStateOf(false)
+    var byId by mutableStateOf(prefs.getBoolean("by_id", false))
     var quickConnectId by mutableStateOf(prefs.getString("qc_id", null) ?: "")
+
+    /** As if no direct address ever answered. */
+    var relayOnly by mutableStateOf(false)
+        private set
+    var route by mutableStateOf<Route?>(null)
+        private set
 
     @Volatile private var client: DsmClient? = null
     private var pressedPlay = 0L
@@ -149,12 +157,14 @@ class SpikeModel(app: Application) : AndroidViewModel(app) {
             }
             spec.withUri(Uri.parse(url))
         },
-    )
+        // About 30 s of attempts, each at the address found then: long enough to change network.
+    ).setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(10))
 
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     private val player = ExoPlayer.Builder(app).setMediaSourceFactory(mediaSources()).build().apply {
         addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                route = client?.route()
                 if (isPlaying && pressedPlay != 0L) {
                     add("playing, %.0f ms after the tap".format(msSince(pressedPlay)))
                     pressedPlay = 0L
@@ -188,7 +198,8 @@ class SpikeModel(app: Application) : AndroidViewModel(app) {
             val start = SystemClock.elapsedRealtimeNanos()
             try {
                 val result = work()
-                add("$name: %.0f ms, $result".format(msSince(start)))
+                route = client?.route()
+                add("$name: %.0f ms, $result, by $route".format(msSince(start)))
             } catch (e: CancellationException) {
                 add("$name: cancelled")
                 throw e
@@ -210,16 +221,27 @@ class SpikeModel(app: Application) : AndroidViewModel(app) {
     }
 
     init {
+        val manager = app.getSystemService(ConnectivityManager::class.java)
+        manager.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) = add("network: ${describe(manager.getNetworkCapabilities(network))}")
+            override fun onLost(network: Network) = add("network: lost")
+        })
         // Nothing to type if a login was remembered.
-        if (prefs.contains("url")) resume()
+        if (prefs.contains("url") || byId) resume()
     }
 
     private fun connect(): DsmClient {
         val app = getApplication<Application>()
         DsmAndroid.init(app)
         client?.close()
-        val nas = url.trim().trimEnd('/')
-        return DsmClient(nas, KeystoreSecretStore(app, nas), logger).also { client = it }
+        // One store per NAS, whatever its address of the day.
+        val nas = if (byId) "quickconnect:${quickConnectId.trim().lowercase()}" else url.trim().trimEnd('/')
+        val secrets = KeystoreSecretStore(app, nas)
+        return when {
+            !byId -> DsmClient(nas, secrets, logger)
+            relayOnly -> DsmClient.quickConnectByRelay(quickConnectId, secrets, logger)
+            else -> DsmClient.quickConnect(quickConnectId, secrets, logger)
+        }.also { client = it }
     }
 
     private suspend fun showAlbums(dsm: DsmClient): String {
@@ -237,7 +259,8 @@ class SpikeModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun login() = start("login") {
-        prefs.edit().putString("url", url.trim()).putString("account", account.trim()).apply()
+        prefs.edit().putString("url", url.trim()).putString("account", account.trim())
+            .putBoolean("by_id", byId).putString("qc_id", quickConnectId.trim()).apply()
         val dsm = connect()
         val code = otp.trim().ifEmpty { null }
         dsm.login(account.trim(), password, "dsm-client spike ${Build.MODEL}", code, true)
@@ -296,148 +319,19 @@ class SpikeModel(app: Application) : AndroidViewModel(app) {
         playing = null
     }
 
-    /**
-     * Step 3a: tries every address QuickConnect gives for the NAS, first with dsm-client, then with
-     * Android's own HTTP client, which stands for the player. No login.
-     */
-    fun probe() = start("probe") {
-        val id = quickConnectId.trim()
-        prefs.edit().putString("qc_id", id).apply()
-        DsmAndroid.init(getApplication())
-        add("probe: on ${network()}")
-        val found = probeQuickConnect(id)
-        for (address in found) add("probe: ${address.kind}: ${address.report}")
-        for (address in found) {
-            add("probe: ${address.kind}: Android client: ${androidGet(address.url)}")
-            address.pingPath?.let {
-                add("probe: ${address.kind}: Android client, as the web portal does: ${portalGet(address.url, it)}")
-            }
-        }
-        for (address in found) add("probe: ${address.kind}: certificate: ${certificate(address.url)}")
-        // One address at a time, a new connection each: where does the time go?
-        for (round in 1..2) {
-            for (address in found) add("probe: ${address.kind}: alone, round $round: ${timings(address.url)}")
-        }
-        for (asList in listOf(false, true)) add("probe: smartdns, asked ${if (asList) "as a list" else "alone"}: ${smartDns(id, asList)}")
-        "${found.size} addresses tried"
+    fun changeRelayOnly(on: Boolean) {
+        if (job != null) return
+        stop()
+        relayOnly = on
+        add("relay only: $on")
+        resume()
     }
 
-    private fun network(): String {
-        val manager = getApplication<Application>().getSystemService(ConnectivityManager::class.java)
-        val now = manager.getNetworkCapabilities(manager.activeNetwork) ?: return "no network"
-        return listOfNotNull(
-            "Wi-Fi".takeIf { now.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) },
-            "mobile data".takeIf { now.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) },
-            "VPN".takeIf { now.hasTransport(NetworkCapabilities.TRANSPORT_VPN) },
-        ).joinToString(" + ").ifEmpty { "another network" }
-    }
-
-    /** Whoever holds the key of this certificate can read everything: the NAS, or Synology's relay? */
-    private suspend fun certificate(base: String) = report {
-        val connection = URL(base + SHORT_LIST).openConnection() as HttpsURLConnection
-        connection.connectTimeout = 5_000
-        connection.readTimeout = 5_000
-        try {
-            connection.connect()
-            val certificate = connection.serverCertificates.first() as X509Certificate
-            val key = MessageDigest.getInstance("SHA-256").digest(certificate.publicKey.encoded)
-            val names = certificate.subjectAlternativeNames.orEmpty().map { it[1] }
-            "names $names, issued by ${certificate.issuerX500Principal.name}, " +
-                "key ${key.take(8).joinToString("") { "%02x".format(it) }}"
-        } finally {
-            connection.disconnect()
-        }
-    }
-
-    private suspend fun timings(base: String): String {
-        val rust = try {
-            DsmClient(base, null, null).use { nas ->
-                val start = SystemClock.elapsedRealtimeNanos()
-                nas.discover()
-                val first = msSince(start)
-                nas.discover()
-                "%.0f ms then %.0f ms".format(first, msSince(start) - first)
-            }
-        } catch (e: DsmException) {
-            return "FAILED, ${e::class.simpleName} ${e.message.orEmpty()}"
-        }
-        val close = mapOf("Connection" to "close")
-        val short = report { get(base + SHORT_LIST, close).second.substringAfterLast(", ") }
-        val full = report { get(base + FULL_LIST, close).second.substringAfterLast(", ") }
-        return "dsm-client, full list: $rust; Android, short list: $short, full list: $full"
-    }
-
-    /** The capture asked for a list of two services, dsm-client asks for one: is that why names are missing? */
-    private suspend fun smartDns(id: String, asList: Boolean) = report {
-        fun question(service: String) = JSONObject(
-            mapOf(
-                "version" to 1, "command" to "get_server_info", "id" to service, "serverID" to id,
-                "stop_when_error" to false, "stop_when_success" to false, "is_gofile" to false, "path" to "",
-            ),
-        )
-        val body = when {
-            asList -> JSONArray(listOf(question("dsm_portal_https"), question("dsm_portal"))).toString()
-            else -> question("dsm_portal_https").toString()
-        }
-        val connection = URL("https://global.quickconnect.to/Serv.php").openConnection() as HttpsURLConnection
-        connection.connectTimeout = 10_000
-        connection.readTimeout = 10_000
-        connection.doOutput = true
-        connection.setRequestProperty("Content-Type", "application/json")
-        try {
-            connection.outputStream.use { it.write(body.toByteArray()) }
-            val answer = connection.inputStream.use { it.readBytes() }.decodeToString()
-            try {
-                val first = if (asList) JSONArray(answer).getJSONObject(0) else JSONObject(answer)
-                "errno ${first.opt("errno")}, ${first.opt("smartdns")}"
-            } catch (e: JSONException) {
-                "not the expected JSON: ${e.message.orEmpty().take(200)}"
-            }
-        } finally {
-            connection.disconnect()
-        }
-    }
-
-    private suspend fun androidGet(base: String) = report { get(base + SHORT_LIST, emptyMap()).second }
-
-    /** What the web portal is said to do: a first call that sets cookies, then its own headers. */
-    private suspend fun portalGet(base: String, pingPath: String) = report {
-        val origin = base.removeSuffix(":443")
-        val headers = mapOf("Origin" to origin, "Referer" to "$origin/")
-        val (cookies, ping) = get(base + pingPath, headers)
-        val names = cookies.joinToString { it.substringBefore('=') }
-        "ping: $ping, cookies: [$names]; then: " +
-            get(base + SHORT_LIST, headers + ("Cookie" to cookies.joinToString("; "))).second
-    }
-
-    private suspend fun report(work: () -> String) = withContext(Dispatchers.IO) {
-        try {
-            work()
-        } catch (e: IOException) {
-            "FAILED, ${e::class.simpleName} ${e.message.orEmpty()}"
-        }
-    }
-
-    /** The cookies set by the answer, and what it was. */
-    private fun get(url: String, headers: Map<String, String>): Pair<List<String>, String> {
-        val start = SystemClock.elapsedRealtimeNanos()
-        val connection = URL(url).openConnection() as HttpsURLConnection
-        connection.connectTimeout = 10_000
-        connection.readTimeout = 10_000
-        connection.instanceFollowRedirects = false
-        headers.forEach { (name, value) -> connection.setRequestProperty(name, value) }
-        try {
-            val code = connection.responseCode
-            val body = (if (code < 400) connection.inputStream else connection.errorStream)?.use { it.readBytes() }
-            val isDsm = body?.decodeToString()?.contains("\"success\":true") == true
-            val cookies = connection.headerFields["Set-Cookie"].orEmpty().map { it.substringBefore(';') }
-            val what = "HTTP $code, ${connection.contentType}, ${body?.size ?: 0} bytes, " +
-                (if (isDsm) "DSM answered" else "not DSM") + ", %.0f ms".format(msSince(start))
-            return cookies to what
-        } finally {
-            connection.disconnect()
-        }
-    }
+    private fun describe(now: NetworkCapabilities?) = listOfNotNull(
+        "Wi-Fi".takeIf { now?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true },
+        "mobile data".takeIf { now?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true },
+        "VPN".takeIf { now?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true },
+    ).joinToString(" + ").ifEmpty { "another kind" }
 
     fun saveLog(context: Context) {
         val message = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
@@ -458,11 +352,6 @@ class SpikeModel(app: Application) : AndroidViewModel(app) {
 
     private companion object {
         val PAGE = 100u
-
-        /** Asks for one API only: also tells whether `query.cgi` accepts a short list. */
-        const val SHORT_LIST =
-            "/webapi/query.cgi?api=SYNO.API.Info&version=1&method=query&query=SYNO.API.Auth"
-        const val FULL_LIST = "/webapi/query.cgi?api=SYNO.API.Info&version=1&method=query&query=all"
     }
 }
 
@@ -481,12 +370,8 @@ private fun DebugScreen(m: SpikeModel) {
                 OutlinedButton(onClick = { m.showDebug = false }) { Text("Back") }
             }
         }
-        item { Field("QuickConnect ID (sent to Synology)", m.quickConnectId, KeyboardType.Uri) { m.quickConnectId = it } }
-        item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(enabled = m.job == null && m.quickConnectId.isNotBlank(), onClick = { m.probe() }) { Text("Probe") }
-                if (m.job != null) OutlinedButton(onClick = { m.cancel() }) { Text("Cancel") }
-            }
+        if (m.byId) {
+            item { Check("Relay only (reconnects)", m.relayOnly, enabled = m.job == null) { m.changeRelayOnly(it) } }
         }
         item { Text("Newest first. The zip holds the last 7 days, even after Clear.", fontSize = 12.sp) }
         items(SpikeLog.lines) { Text(it, fontFamily = FontFamily.Monospace, fontSize = 11.sp) }
@@ -504,7 +389,7 @@ private fun SpikeScreen(m: SpikeModel) {
         Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        item { Text("dsm-client spike (step 3a)", Modifier.padding(top = 16.dp)) }
+        item { Text("dsm-client spike (step 3b), by ${m.route ?: "nothing yet"}", Modifier.padding(top = 16.dp)) }
         if (!m.loggedIn) item { LoginForm(m) }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -552,10 +437,23 @@ private fun SpikeScreen(m: SpikeModel) {
 @Composable
 private fun LoginForm(m: SpikeModel) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Field("NAS URL (https://host:port)", m.url, KeyboardType.Uri) { m.url = it }
+        Check("QuickConnect (the ID is sent to Synology)", m.byId) { m.byId = it }
+        if (m.byId) {
+            Field("QuickConnect ID", m.quickConnectId, KeyboardType.Uri) { m.quickConnectId = it }
+        } else {
+            Field("NAS URL (https://host:port)", m.url, KeyboardType.Uri) { m.url = it }
+        }
         Field("Account", m.account, KeyboardType.Email) { m.account = it }
         Field("Password (kept encrypted)", m.password, KeyboardType.Password) { m.password = it }
         if (m.otpAsked) Field("OTP code", m.otp, KeyboardType.Number) { m.otp = it }
+    }
+}
+
+@Composable
+private fun Check(label: String, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Checkbox(checked, onChange, enabled = enabled)
+        Text(label)
     }
 }
 

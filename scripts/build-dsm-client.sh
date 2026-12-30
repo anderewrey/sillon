@@ -23,7 +23,7 @@ export RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-Wl,-z,max-page-size=16384"
 targets=()
 for abi in "${abis[@]}"; do targets+=(-t "$abi"); done
 
-(cd "$src" && cargo ndk --platform 26 "${targets[@]}" -o "$out/jniLibs" build -p dsm-ffi --release --features probe)
+(cd "$src" && cargo ndk --platform 26 "${targets[@]}" -o "$out/jniLibs" build -p dsm-ffi --release --features test-app)
 
 first_lib="$(find "$out/jniLibs" -name libdsm_ffi.so | head -n 1)"
 (cd "$src" && cargo run -q -p uniffi-bindgen -- generate \
