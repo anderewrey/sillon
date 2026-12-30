@@ -1,6 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <application>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <!-- Nom et couleur d'icône différents : la version de test se distingue de la vraie. -->
+    <application
+        android:label="Sillon TEST"
+        tools:replace="android:label">
+        <receiver
+            android:name=".widget.SillonWidgetReceiver"
+            android:label="Sillon TEST"
+            tools:replace="android:label" />
+        <receiver
+            android:name=".widget.SillonCompactWidgetReceiver"
+            android:label="Sillon TEST compact"
+            tools:replace="android:label" />
         <!-- Écran de démonstration, uniquement dans la version de développement : jamais dans la release. -->
         <activity
             android:name=".TurntableDemoActivity"
