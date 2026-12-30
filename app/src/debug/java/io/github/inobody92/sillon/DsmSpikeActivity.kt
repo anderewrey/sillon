@@ -5,8 +5,6 @@ import android.content.Context
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -35,6 +33,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -76,8 +75,19 @@ import java.net.URL
 class DsmSpikeActivity : ComponentActivity() {
     private val model: SpikeModel by viewModels()
 
+    override fun onStart() {
+        super.onStart()
+        SpikeLog.add("screen shown")
+    }
+
+    override fun onStop() {
+        super.onStop()
+        SpikeLog.add("screen hidden")
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        SpikeLog.init(applicationContext)
         setContent {
             SillonTheme(dark = isSystemInDarkTheme()) {
                 Surface(Modifier.fillMaxSize()) { SpikeScreen(model) }
@@ -86,9 +96,9 @@ class DsmSpikeActivity : ComponentActivity() {
     }
 }
 
+/** Everything the screen shows, and what its buttons do. */
 class SpikeModel(app: Application) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences("dsm_spike", Context.MODE_PRIVATE)
-    private val main = Handler(Looper.getMainLooper())
 
     var url by mutableStateOf(prefs.getString("url", null) ?: "https://")
     var account by mutableStateOf(prefs.getString("account", null) ?: "")
@@ -107,7 +117,7 @@ class SpikeModel(app: Application) : AndroidViewModel(app) {
     val songs = mutableStateListOf<Song>()
     var playing by mutableStateOf<String?>(null)
         private set
-    val lines = mutableStateListOf<String>()
+    var showLog by mutableStateOf(false)
 
     @Volatile private var client: DsmClient? = null
     private var pressedPlay = 0L
@@ -159,13 +169,7 @@ class SpikeModel(app: Application) : AndroidViewModel(app) {
 
     private fun msSince(start: Long) = (SystemClock.elapsedRealtimeNanos() - start) / 1e6
 
-    /** Callable from any thread. */
-    private fun add(line: String) {
-        main.post {
-            val host = Uri.parse(url.trim()).host.orEmpty()
-            lines.add(0, if (host.isEmpty()) line else line.replace(host, "<nas>"))
-        }
-    }
+    private fun add(line: String) = SpikeLog.add(line)
 
     private fun start(name: String, work: suspend () -> String) {
         if (job != null) return
@@ -201,6 +205,7 @@ class SpikeModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun connect(): DsmClient {
+        SpikeLog.host = Uri.parse(url.trim()).host.orEmpty()
         val app = getApplication<Application>()
         DsmAndroid.init(app)
         client?.close()
@@ -295,7 +300,31 @@ class SpikeModel(app: Application) : AndroidViewModel(app) {
 }
 
 @Composable
+private fun LogScreen(m: SpikeModel) {
+    BackHandler { m.showLog = false }
+    val context = LocalContext.current
+    LazyColumn(
+        Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        item {
+            Row(Modifier.padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { SpikeLog.share(context) }) { Text("Share zip") }
+                OutlinedButton(onClick = { SpikeLog.lines.clear() }) { Text("Clear") }
+                OutlinedButton(onClick = { m.showLog = false }) { Text("Back") }
+            }
+        }
+        item { Text("Newest first. The zip holds the last 7 days, even after Clear.", fontSize = 12.sp) }
+        items(SpikeLog.lines) { Text(it, fontFamily = FontFamily.Monospace, fontSize = 11.sp) }
+    }
+}
+
+@Composable
 private fun SpikeScreen(m: SpikeModel) {
+    if (m.showLog) {
+        LogScreen(m)
+        return
+    }
     BackHandler(enabled = m.album != null) { m.album = null }
     LazyColumn(
         Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 16.dp),
@@ -322,7 +351,8 @@ private fun SpikeScreen(m: SpikeModel) {
                 if (m.album != null) OutlinedButton(onClick = { m.album = null }) { Text("Albums") }
             }
         }
-        items(m.lines.take(if (m.loggedIn) 8 else 40)) {
+        item { OutlinedButton(onClick = { m.showLog = true }) { Text("Log") } }
+        items(SpikeLog.lines.take(if (m.loggedIn) 6 else 40)) {
             Text(it, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
         }
         if (m.loggedIn) {

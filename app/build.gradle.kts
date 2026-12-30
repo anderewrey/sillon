@@ -52,6 +52,12 @@ android {
     }
 
     buildTypes {
+        debug {
+            // Which code wrote a shared log (test screen).
+            val dsmCommit = File(dsmClientDir, "COMMIT").takeIf { it.exists() }?.readText()?.trim()?.take(7) ?: "?"
+            resValue("string", "dsm_client_commit", dsmCommit)
+            resValue("string", "sillon_commit", System.getenv("GITHUB_SHA")?.take(7) ?: "local")
+        }
         release {
             // Code réduit et obfusqué, ressources inutilisées retirées : APK plus léger et plus rapide.
             isMinifyEnabled = true
