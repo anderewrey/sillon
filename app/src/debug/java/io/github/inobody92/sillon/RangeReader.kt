@@ -3,16 +3,23 @@ package io.github.inobody92.sillon
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.SocketTimeoutException
 import java.util.TreeMap
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
-import java.util.concurrent.Future
+import java.util.concurrent.FutureTask
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Reads a song at any position, in blocks asked for one by one: a block that fails is asked for again, at the address
- * and with the session found then, so a player never sees the change. Reads a few blocks ahead.
+ * and with the session found then, so a player never sees the change.
  *
- * [url] gives the URL of the song; it is told when the last one failed. Called from the threads of this reader.
+ * Reads up to [ahead] blocks ahead, but only once a player reads on: one that scans the tags of a song reads its start
+ * and its end, and the blocks between would be downloaded for nothing. A block the player waits for never queues behind
+ * those read ahead.
+ *
+ * [url] gives the URL of the song; it is told when the last one failed. Called from any thread.
  */
 class RangeReader(
     private val http: OkHttpClient,
@@ -26,9 +33,17 @@ class RangeReader(
     private class Block(val bytes: ByteArray, val total: Long)
 
     private val pool = Executors.newFixedThreadPool(2) { Thread(it, "nas-read").apply { isDaemon = true } }
-    private val blocks = TreeMap<Long, Future<Block>>()
+    private val blocks = TreeMap<Long, FutureTask<Block>>()
     @Volatile private var closed = false
     @Volatile private var known: Long = -1
+    private val received = AtomicLong()
+
+    // The last block read, and how many were read in a row up to it. Guarded by [blocks].
+    private var last = -1L
+    private var row = 0
+
+    /** Bytes downloaded so far, whether they were read or not. */
+    val downloaded: Long get() = received.get()
 
     /** Size of the file. Asks for its first block if it is not known yet. */
     val size: Long get() = if (known >= 0) known else block(0).total
@@ -39,6 +54,7 @@ class RangeReader(
         var at = position
         while (at < end) {
             val index = at / blockSize
+            follow(index)
             val bytes = block(index).bytes
             val from = (at - index * blockSize).toInt()
             val length = minOf(bytes.size - from, (end - at).toInt())
@@ -50,29 +66,47 @@ class RangeReader(
         return (at - position).toInt().coerceAtLeast(0)
     }
 
+    /** Notes that block [index] is read: on from the last one, or somewhere else. The system may swap two reads. */
+    private fun follow(index: Long) = synchronized(blocks) {
+        if (index !in last - 1..last + 1) {
+            row = 0
+            // What was read ahead for the place left is not needed any more.
+            blocks.entries.removeAll { (at, block) -> at != index && block.cancel(true) }
+        }
+        if (row == 0 || index > last) {
+            row++
+            last = index
+        }
+    }
+
+    /** None ahead of the first block in a row, then 1, 3, 7... up to [ahead]. */
     private fun readAhead(index: Long) {
-        for (next in index + 1..index + ahead) if (next * blockSize < known) start(next)
+        val count = synchronized(blocks) { minOf(ahead, (1 shl minOf(row - 1, 10)) - 1) }
+        for (next in index + 1..index + count) if (next * blockSize < known) start(next, ahead = true)
     }
 
     private fun block(index: Long): Block {
-        val future = start(index)
+        val block = start(index, ahead = false)
+        // Here and now, unless a thread of the pool is already at it.
+        block.run()
         try {
-            return future.get()
+            return block.get()
         } catch (e: ExecutionException) {
             throw IOException(e.cause?.message ?: "read failed")
         }
     }
 
-    private fun start(index: Long): Future<Block> = synchronized(blocks) {
+    private fun start(index: Long, ahead: Boolean): FutureTask<Block> = synchronized(blocks) {
         if (closed) throw IOException("closed")
         blocks[index]?.let { return it }
-        val future = pool.submit<Block> { fetch(index) }
-        blocks[index] = future
-        while (blocks.size > ahead + 4) {
+        val block = FutureTask { fetch(index) }
+        blocks[index] = block
+        while (blocks.size > this.ahead + 4) {
             val far = if (index - blocks.firstKey() > blocks.lastKey() - index) blocks.firstKey() else blocks.lastKey()
             blocks.remove(far)?.cancel(true)
         }
-        future
+        if (ahead) pool.execute(block)
+        block
     }
 
     private fun fetch(index: Long): Block {
@@ -85,6 +119,8 @@ class RangeReader(
                     if (failed) log("read: back at block $index, attempt $attempt")
                 }
             } catch (e: IOException) {
+                // Not wanted any more. A timeout is of the same kind, but is a failure.
+                if (e is InterruptedIOException && e !is SocketTimeoutException && Thread.currentThread().isInterrupted) throw e
                 // The kind only: a message can quote the URL, which carries the session.
                 log("read: block $index, attempt $attempt: ${e::class.simpleName}")
                 failed = true
@@ -105,6 +141,7 @@ class RangeReader(
             if (response.code != 206) throw NotAudioException()
             val total = response.header("Content-Range")?.substringAfterLast('/')?.toLongOrNull() ?: throw NotAudioException()
             val bytes = response.body!!.bytes()
+            received.addAndGet(bytes.size.toLong())
             if (bytes.size.toLong() != minOf(blockSize.toLong(), total - first)) throw NotAudioException()
             return Block(bytes, total)
         }

@@ -12,12 +12,16 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Test
 import java.io.IOException
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.TimeUnit
 import kotlin.random.Random
 
 class RangeReaderTest {
     private val song = Random(1).nextBytes(10_500)
     private var session = "good"
     @Volatile private var cut = false
+    private val asked = CopyOnWriteArrayList<Int>()
+    @Volatile private var slow = emptySet<Int>()
 
     private val server = MockWebServer().apply {
         dispatcher = object : Dispatcher() {
@@ -29,8 +33,10 @@ class RangeReaderTest {
                 }
                 val (first, last) = request.getHeader("Range")!!.removePrefix("bytes=").split('-').map { it.toInt() }
                 val end = minOf(last, song.size - 1)
+                asked.add(first / 1000)
                 return MockResponse().setResponseCode(206).setHeader("Content-Range", "bytes $first-$end/${song.size}")
                     .setBody(Buffer().write(song, first, end - first + 1))
+                    .setHeadersDelay(if (first / 1000 in slow) 5 else 0, TimeUnit.SECONDS)
             }
         }
     }
@@ -58,6 +64,30 @@ class RangeReaderTest {
             assertArrayEquals(song.copyOfRange(from, from + n), data.copyOf(n))
         }
         assertEquals(0, reader.read(10_500, 10, ByteArray(10)))
+    }
+
+    @Test fun `downloads only what a scan of the tags reads`() = reader { url("good") }.use { reader ->
+        for (at in listOf(0, 100, 900)) reader.read(at.toLong(), 100, ByteArray(100))
+        reader.read(10_400, 100, ByteArray(100))
+        Thread.sleep(200)
+        assertEquals(listOf(0, 10), asked.toList())
+        assertEquals(1_500, reader.downloaded)
+    }
+
+    @Test fun `reads ahead once the player reads on`() = reader { url("good") }.use { reader ->
+        for (at in 0 until 4_000 step 500) reader.read(at.toLong(), 500, ByteArray(500))
+        Thread.sleep(200)
+        assertEquals((0..6).toList(), asked.sorted())
+    }
+
+    @Test fun `what the player waits for does not queue behind what is read ahead`() = reader { url("good") }.use { reader ->
+        slow = setOf(3, 4, 5)
+        for (at in 0 until 3_000 step 500) reader.read(at.toLong(), 500, ByteArray(500))
+        val start = System.nanoTime()
+        val data = ByteArray(100)
+        assertEquals(100, reader.read(9_000, 100, data))
+        assertArrayEquals(song.copyOfRange(9_000, 9_100), data)
+        assert(System.nanoTime() - start < 2_000_000_000)
     }
 
     @Test fun `asks for a new url when the session is over`() {
