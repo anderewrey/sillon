@@ -5,7 +5,7 @@
         <activity
             android:name=".TurntableDemoActivity"
             android:exported="true" />
-        <!-- dsm-client spike (step 1a): second launcher icon, debug builds only. -->
+        <!-- dsm-client spike (step 1): second launcher icon, debug builds only. -->
         <activity
             android:name=".DsmSpikeActivity"
             android:exported="true"
