@@ -1,7 +1,9 @@
 package io.github.inobody92.sillon
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.FileNotFoundException
 
@@ -44,6 +46,18 @@ class NasTreeTest {
         nas["dir_1"] = listOf(song("music_9", "a.mp3"))
         tree.children(tree.find("Dossiers/()Mix"))
         assertEquals("music_9", tree.find("Dossiers/()Mix/a.mp3").key)
+    }
+
+    @Test fun `a folder contains what is under it, not its neighbours`() {
+        val tree = tree()
+        val mix = "Dossiers/()Mix"
+        for (inside in listOf(mix, "$mix/a.mp3", "$mix/Live (2004)/b.mp3")) assertTrue(inside, tree.contains(mix, inside))
+        for (outside in listOf("Dossiers/Chemical Brothers", "Dossiers/()Mix 2", "Dossiers/()Mix 2/a.mp3", "Dossiers/()Mi", "Dossiers", "root")) {
+            assertFalse(outside, tree.contains(mix, outside))
+        }
+        assertFalse(tree.contains("Dossiers/Chemical Brothers", mix))
+        assertTrue(tree.contains("root", mix))
+        assertTrue(tree.contains("Dossiers", mix))
     }
 
     @Test fun `says so when a song is gone`() {

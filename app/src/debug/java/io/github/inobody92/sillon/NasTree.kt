@@ -40,6 +40,9 @@ class NasTree(
             ?: throw FileNotFoundException("not on the NAS any more")
     }
 
+    /** If [id] is [parent] itself, or in it at any depth. Told by the path alone. */
+    fun contains(parent: String, id: String) = parent == root.id || id == parent || id.startsWith("$parent/")
+
     fun children(parent: NasItem): List<NasItem> {
         fresh(parent)?.let { return it }
         // One listing at a time: a player asks for a whole folder's songs one by one.

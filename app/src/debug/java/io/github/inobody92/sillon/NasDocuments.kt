@@ -61,8 +61,11 @@ class NasDocuments : DocumentsProvider() {
         }
     }
 
-    // Trial: whoever may open one folder may open them all, read only.
-    override fun isChildDocument(parentDocumentId: String, documentId: String) = true
+    /** Android asks this before each access through a chosen folder, and a player to tell if two folders overlap. */
+    override fun isChildDocument(parentDocumentId: String, documentId: String): Boolean =
+        tree.contains(current(parentDocumentId), current(documentId)).also {
+            if (!it) PlayerTrace.note { "$callingPackage: \"$documentId\" is not in \"$parentDocumentId\"" }
+        }
 
     override fun getDocumentType(documentId: String): String =
         PlayerTrace.call(callingPackage, { "type of \"$documentId\"" }, { it }) { find(documentId).mime }
@@ -203,8 +206,11 @@ class NasDocuments : DocumentsProvider() {
         throw IOException(e::class.simpleName)
     }
 
+    /** The folders had another id before v18: a player may have kept it. */
+    private fun current(id: String) = if (id == "folders") FOLDERS_NAME else id
+
     private fun find(id: String): NasItem = try {
-        tree.find(if (id == "folders") FOLDERS_NAME else id) // The id before v18: a player may have kept the folder.
+        tree.find(current(id))
     } catch (e: FileNotFoundException) {
         throw e
     } catch (e: IOException) {
