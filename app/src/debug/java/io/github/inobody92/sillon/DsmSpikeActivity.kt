@@ -1,6 +1,7 @@
 package io.github.inobody92.sillon
 
 import android.app.Application
+import android.content.ClipboardManager
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
@@ -40,7 +41,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentType
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -110,7 +114,10 @@ class DsmSpikeActivity : ComponentActivity() {
 class SpikeModel(app: Application) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences("dsm_spike", Context.MODE_PRIVATE)
 
-    var url by mutableStateOf(prefs.getString("url", null) ?: "https://")
+    /** An address or a QuickConnect ID. The older versions kept them apart. */
+    var nas by mutableStateOf(
+        prefs.getString("nas", null) ?: prefs.getString(if (prefs.getBoolean("by_id", false)) "qc_id" else "url", null).orEmpty(),
+    )
     var account by mutableStateOf(prefs.getString("account", null) ?: "")
     var password by mutableStateOf("")
     var otp by mutableStateOf("")
@@ -128,8 +135,7 @@ class SpikeModel(app: Application) : AndroidViewModel(app) {
     var playing by mutableStateOf<String?>(null)
         private set
     var showDebug by mutableStateOf(false)
-    var byId by mutableStateOf(prefs.getBoolean("by_id", false))
-    var quickConnectId by mutableStateOf(prefs.getString("qc_id", null) ?: "")
+    val byId get() = nas.isNotBlank() && "." !in nas && "://" !in nas
 
     /** As if no direct address ever answered. */
     var relayOnly by mutableStateOf(false)
@@ -224,11 +230,19 @@ class SpikeModel(app: Application) : AndroidViewModel(app) {
     init {
         val manager = app.getSystemService(ConnectivityManager::class.java)
         manager.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) = add("network: ${describe(manager.getNetworkCapabilities(network))}")
+            private var known = false
+
+            override fun onAvailable(network: Network) {
+                add("network: ${describe(manager.getNetworkCapabilities(network))}")
+                // The first call only tells the current network. The client may be closed by now.
+                if (known) runCatching { client?.networkChanged() }
+                known = true
+            }
+
             override fun onLost(network: Network) = add("network: lost")
         })
         // Nothing to type if a login was remembered.
-        if (prefs.contains("url") || byId) resume()
+        if (nas.isNotBlank()) resume()
     }
 
     private fun connect(): DsmClient {
@@ -236,13 +250,10 @@ class SpikeModel(app: Application) : AndroidViewModel(app) {
         DsmAndroid.init(app)
         client?.close()
         // One store per NAS, whatever its address of the day.
-        val nas = if (byId) "quickconnect:${quickConnectId.trim().lowercase()}" else url.trim().trimEnd('/')
-        val secrets = KeystoreSecretStore(app, nas)
-        return when {
-            !byId -> DsmClient(nas, secrets, logger)
-            relayOnly -> DsmClient.quickConnectByRelay(quickConnectId, secrets, logger)
-            else -> DsmClient.quickConnect(quickConnectId, secrets, logger)
-        }.also { client = it }
+        val key = if (byId) "quickconnect:${nas.trim().lowercase()}" else nas.trim().trimEnd('/')
+        val secrets = KeystoreSecretStore(app, key)
+        val dsm = if (byId && relayOnly) DsmClient.quickConnectByRelay(nas, secrets, logger) else DsmClient(nas, secrets, logger)
+        return dsm.also { client = it }
     }
 
     private suspend fun showAlbums(dsm: DsmClient): String {
@@ -260,8 +271,7 @@ class SpikeModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun login() = start("login") {
-        prefs.edit().putString("url", url.trim()).putString("account", account.trim())
-            .putBoolean("by_id", byId).putString("qc_id", quickConnectId.trim()).apply()
+        prefs.edit().putString("nas", nas.trim()).putString("account", account.trim()).apply()
         val dsm = connect()
         val code = otp.trim().ifEmpty { null }
         dsm.login(account.trim(), password, "dsm-client spike ${Build.MODEL}", code, true)
@@ -397,7 +407,7 @@ private fun SpikeScreen(m: SpikeModel) {
         Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        item { Text("dsm-client spike (step 3b), by ${m.route ?: "nothing yet"}", Modifier.padding(top = 16.dp)) }
+        item { Text("dsm-client spike (step 3c), by ${m.route ?: "nothing yet"}", Modifier.padding(top = 16.dp)) }
         if (!m.loggedIn) item { LoginForm(m) }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -446,16 +456,21 @@ private fun SpikeScreen(m: SpikeModel) {
 @Composable
 private fun LoginForm(m: SpikeModel) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Check("QuickConnect (the ID is sent to Synology)", m.byId) { m.byId = it }
-        if (m.byId) {
-            Field("QuickConnect ID", m.quickConnectId, KeyboardType.Uri) { m.quickConnectId = it }
-        } else {
-            Field("NAS URL (https://host:port)", m.url, KeyboardType.Uri) { m.url = it }
+        Field("NAS address or QuickConnect ID", m.nas, KeyboardType.Uri) { m.nas = it }
+        Field("Account", m.account, KeyboardType.Email, ContentType.Username) { m.account = it }
+        Field("Password (kept encrypted)", m.password, KeyboardType.Password, ContentType.Password) { m.password = it }
+        if (m.otpAsked) {
+            val context = LocalContext.current
+            Field("OTP code", m.otp, KeyboardType.Number, ContentType.SmsOtpCode) { m.otp = it }
+            // Bitwarden does not fill this field: it copies the code when it fills the password.
+            OutlinedButton(onClick = { m.otp = copiedCode(context) }) { Text("Paste the code") }
         }
-        Field("Account", m.account, KeyboardType.Email) { m.account = it }
-        Field("Password (kept encrypted)", m.password, KeyboardType.Password) { m.password = it }
-        if (m.otpAsked) Field("OTP code", m.otp, KeyboardType.Number) { m.otp = it }
     }
+}
+
+private fun copiedCode(context: Context): String {
+    val copied = context.getSystemService(ClipboardManager::class.java).primaryClip?.getItemAt(0)?.text
+    return copied?.filter { it.isDigit() }?.take(8)?.toString().orEmpty()
 }
 
 @Composable
@@ -467,7 +482,13 @@ private fun Check(label: String, checked: Boolean, enabled: Boolean = true, onCh
 }
 
 @Composable
-private fun Field(label: String, value: String, type: KeyboardType, onChange: (String) -> Unit) {
+private fun Field(
+    label: String,
+    value: String,
+    type: KeyboardType,
+    content: ContentType? = null,
+    onChange: (String) -> Unit,
+) {
     OutlinedTextField(
         value = value,
         onValueChange = onChange,
@@ -479,7 +500,8 @@ private fun Field(label: String, value: String, type: KeyboardType, onChange: (S
             androidx.compose.ui.text.input.VisualTransformation.None
         },
         keyboardOptions = KeyboardOptions(keyboardType = type, autoCorrectEnabled = false),
-        modifier = Modifier.fillMaxWidth(),
+        // Tells password managers what goes here.
+        modifier = Modifier.fillMaxWidth().semantics { if (content != null) contentType = content },
     )
 }
 
