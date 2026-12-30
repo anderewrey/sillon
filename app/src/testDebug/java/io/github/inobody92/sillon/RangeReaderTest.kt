@@ -72,17 +72,26 @@ class RangeReaderTest {
         Thread.sleep(200)
         assertEquals(listOf(0, 10), asked.toList())
         assertEquals(1_500, reader.downloaded)
+        assertEquals("0, 10 of 11", reader.places)
+    }
+
+    @Test fun `downloads nothing more for a few blocks in a row, then the end`() = reader { url("good") }.use { reader ->
+        for (at in 0 until 3_000 step 500) reader.read(at.toLong(), 500, ByteArray(500))
+        reader.read(9_800, 700, ByteArray(700))
+        Thread.sleep(200)
+        assertEquals(listOf(0, 1, 2, 9, 10), asked.sorted())
+        assertEquals("0-2, 9-10 of 11", reader.places)
     }
 
     @Test fun `reads ahead once the player reads on`() = reader { url("good") }.use { reader ->
-        for (at in 0 until 4_000 step 500) reader.read(at.toLong(), 500, ByteArray(500))
+        for (at in 0 until 5_000 step 500) reader.read(at.toLong(), 500, ByteArray(500))
         Thread.sleep(200)
-        assertEquals((0..6).toList(), asked.sorted())
+        assertEquals((0..7).toList(), asked.sorted())
     }
 
     @Test fun `what the player waits for does not queue behind what is read ahead`() = reader { url("good") }.use { reader ->
-        slow = setOf(3, 4, 5)
-        for (at in 0 until 3_000 step 500) reader.read(at.toLong(), 500, ByteArray(500))
+        slow = setOf(5, 6, 7)
+        for (at in 0 until 5_000 step 500) reader.read(at.toLong(), 500, ByteArray(500))
         val start = System.nanoTime()
         val data = ByteArray(100)
         assertEquals(100, reader.read(9_000, 100, data))

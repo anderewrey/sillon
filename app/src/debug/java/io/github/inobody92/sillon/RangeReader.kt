@@ -6,6 +6,7 @@ import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.SocketTimeoutException
 import java.util.TreeMap
+import java.util.TreeSet
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.FutureTask
@@ -15,16 +16,17 @@ import java.util.concurrent.atomic.AtomicLong
  * Reads a song at any position, in blocks asked for one by one: a block that fails is asked for again, at the address
  * and with the session found then, so a player never sees the change.
  *
- * Reads up to [ahead] blocks ahead, but only once a player reads on: one that scans the tags of a song reads its start
- * and its end, and the blocks between would be downloaded for nothing. A block the player waits for never queues behind
+ * Reads up to [ahead] blocks ahead, but only once a player reads on: one that scans the tags of a song reads a few
+ * places of it, and the blocks between would be downloaded for nothing. Blocks are small for the same reason; several
+ * are fetched at once, so that playing stays ahead on a slow network. A block the player waits for never queues behind
  * those read ahead.
  *
  * [url] gives the URL of the song; it is told when the last one failed. Called from any thread.
  */
 class RangeReader(
     private val http: OkHttpClient,
-    private val blockSize: Int = 256 * 1024,
-    private val ahead: Int = 6,
+    private val blockSize: Int = 128 * 1024,
+    private val ahead: Int = 12,
     private val attempts: Int = 10,
     private val pauseMs: Long = 3000,
     private val log: (String) -> Unit = {},
@@ -32,7 +34,7 @@ class RangeReader(
 ) : AutoCloseable {
     private class Block(val bytes: ByteArray, val total: Long)
 
-    private val pool = Executors.newFixedThreadPool(2) { Thread(it, "nas-read").apply { isDaemon = true } }
+    private val pool = Executors.newFixedThreadPool(4) { Thread(it, "nas-read").apply { isDaemon = true } }
     private val blocks = TreeMap<Long, FutureTask<Block>>()
     @Volatile private var closed = false
     @Volatile private var known: Long = -1
@@ -41,9 +43,19 @@ class RangeReader(
     // The last block read, and how many were read in a row up to it. Guarded by [blocks].
     private var last = -1L
     private var row = 0
+    private val asked = TreeSet<Long>()
 
     /** Bytes downloaded so far, whether they were read or not. */
     val downloaded: Long get() = received.get()
+
+    /** The blocks that were read, for the log: `0-2, 17 of 18`. */
+    val places: String get() = synchronized(blocks) {
+        val runs = mutableListOf<LongRange>()
+        for (index in asked) {
+            if (runs.isNotEmpty() && runs.last().last == index - 1) runs[runs.lastIndex] = runs.last().first..index else runs += index..index
+        }
+        runs.joinToString { if (it.first == it.last) "${it.first}" else "${it.first}-${it.last}" } + " of ${(known + blockSize - 1) / blockSize}"
+    }
 
     /** Size of the file. Asks for its first block if it is not known yet. */
     val size: Long get() = if (known >= 0) known else block(0).total
@@ -52,6 +64,11 @@ class RangeReader(
     fun read(position: Long, count: Int, data: ByteArray): Int {
         val end = minOf(position + count, size)
         var at = position
+        if (at < end) {
+            follow(at / blockSize)
+            // A read may lie over two blocks: both at once.
+            for (index in at / blockSize + 1..(end - 1) / blockSize) start(index, ahead = true)
+        }
         while (at < end) {
             val index = at / blockSize
             follow(index)
@@ -73,15 +90,16 @@ class RangeReader(
             // What was read ahead for the place left is not needed any more.
             blocks.entries.removeAll { (at, block) -> at != index && block.cancel(true) }
         }
+        asked += index
         if (row == 0 || index > last) {
             row++
             last = index
         }
     }
 
-    /** None ahead of the first block in a row, then 1, 3, 7... up to [ahead]. */
+    /** None ahead of the first three blocks in a row, then 2, 4, 8... up to [ahead]. */
     private fun readAhead(index: Long) {
-        val count = synchronized(blocks) { minOf(ahead, (1 shl minOf(row - 1, 10)) - 1) }
+        val count = synchronized(blocks) { if (row < 4) 0 else minOf(ahead, 1 shl minOf(row - 3, 10)) }
         for (next in index + 1..index + count) if (next * blockSize < known) start(next, ahead = true)
     }
 

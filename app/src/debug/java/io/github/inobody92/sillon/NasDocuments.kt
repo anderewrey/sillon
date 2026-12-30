@@ -118,7 +118,7 @@ class NasDocuments : DocumentsProvider() {
             }
 
             override fun onRelease() {
-                SpikeLog.add("documents: close $song, $bytes bytes read, ${reader.downloaded} downloaded")
+                SpikeLog.add("documents: close $song, $bytes bytes read, ${reader.downloaded} downloaded, blocks ${reader.places}")
                 reader.close()
                 thread.quitSafely()
             }
