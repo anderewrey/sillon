@@ -99,6 +99,22 @@ class RangeReaderTest {
         assert(System.nanoTime() - start < 2_000_000_000)
     }
 
+    @Test fun `opening a song again downloads nothing again`() {
+        val cache = BlockCache(100_000, 1000) { 0 }
+        fun open(song: String) = RangeReader(OkHttpClient(), blockSize = 1000, ahead = 3, song = song, cache = cache) { url("good") }
+        val data = ByteArray(1500)
+        open("music_1").use { it.read(0, 1500, data) }
+        open("music_1").use {
+            assertEquals(10_500, it.size)
+            assertEquals(1500, it.read(500, 1500, data))
+            assertArrayEquals(song.copyOfRange(500, 2000), data)
+            assertEquals(0, it.downloaded)
+        }
+        assertEquals(listOf(0, 1), asked.sorted())
+        open("music_2").use { it.read(0, 100, data) }
+        assertEquals(listOf(0, 0, 1), asked.sorted())
+    }
+
     @Test fun `asks for a new url when the session is over`() {
         var asked = 0
         reader { failed -> if (failed) url("good").also { asked++ } else url("old") }.use { reader ->

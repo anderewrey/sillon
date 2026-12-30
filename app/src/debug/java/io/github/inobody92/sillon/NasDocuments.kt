@@ -46,6 +46,8 @@ class NasDocuments : DocumentsProvider() {
 
     override fun onCreate() = true
 
+    override fun onLowMemory() = SharedNas.blocks.clear()
+
     override fun queryRoots(projection: Array<out String>?): Cursor {
         val columns = projection ?: arrayOf(
             Root.COLUMN_ROOT_ID, Root.COLUMN_DOCUMENT_ID, Root.COLUMN_TITLE, Root.COLUMN_SUMMARY, Root.COLUMN_FLAGS, Root.COLUMN_ICON,
@@ -105,7 +107,7 @@ class NasDocuments : DocumentsProvider() {
         SpikeLog.init(context)
         SpikeLog.add("documents: open $song for $callingPackage")
         ShareService.start(context)
-        val reader = RangeReader(SharedNas.http, log = { SpikeLog.add("documents: $song $it") }) { failed ->
+        val reader = RangeReader(SharedNas.http, song = song, cache = SharedNas.blocks, log = { SpikeLog.add("documents: $song $it") }) { failed ->
             nas { dsm ->
                 if (failed) dsm.checkSession()
                 dsm.streamUrl(song)

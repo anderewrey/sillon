@@ -30,6 +30,9 @@ object SharedNas {
         .readTimeout(15, TimeUnit.SECONDS)
         .build()
 
+    /** 32 MB: the tags and covers of about 60 songs, or four songs played. */
+    val blocks = BlockCache(32L * 1024 * 1024, 10 * 60_000L, SystemClock::elapsedRealtime)
+
     private val logger = object : Logger {
         override fun log(level: LogLevel, message: String) = SpikeLog.add("[rust ${level.name.lowercase()}] $message")
     }
@@ -45,6 +48,7 @@ object SharedNas {
         watchNetwork(app)
         client?.close()
         client = null
+        blocks.clear()
         // One store per NAS, whatever its address of the day.
         val key = if (isId(nas)) "quickconnect:${nas.trim().lowercase()}" else nas.trim().trimEnd('/')
         val secrets = KeystoreSecretStore(app, key)

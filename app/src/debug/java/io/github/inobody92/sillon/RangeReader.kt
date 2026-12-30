@@ -21,6 +21,8 @@ import java.util.concurrent.atomic.AtomicLong
  * are fetched at once, so that playing stays ahead on a slow network. A block the player waits for never queues behind
  * those read ahead.
  *
+ * A block of [song] that [cache] holds is not downloaded again.
+ *
  * [url] gives the URL of the song; it is told when the last one failed. Called from any thread.
  */
 class RangeReader(
@@ -29,11 +31,11 @@ class RangeReader(
     private val ahead: Int = 12,
     private val attempts: Int = 10,
     private val pauseMs: Long = 3000,
+    private val song: String = "",
+    private val cache: BlockCache = BlockCache(0, 0) { 0 },
     private val log: (String) -> Unit = {},
     private val url: (failed: Boolean) -> String,
 ) : AutoCloseable {
-    private class Block(val bytes: ByteArray, val total: Long)
-
     private val pool = Executors.newFixedThreadPool(4) { Thread(it, "nas-read").apply { isDaemon = true } }
     private val blocks = TreeMap<Long, FutureTask<Block>>()
     @Volatile private var closed = false
@@ -45,7 +47,7 @@ class RangeReader(
     private var row = 0
     private val asked = TreeSet<Long>()
 
-    /** Bytes downloaded so far, whether they were read or not. */
+    /** Bytes downloaded so far by this reader, whether they were read or not. */
     val downloaded: Long get() = received.get()
 
     /** The blocks that were read, for the log: `0-2, 17 of 18`. */
@@ -117,7 +119,7 @@ class RangeReader(
     private fun start(index: Long, ahead: Boolean): FutureTask<Block> = synchronized(blocks) {
         if (closed) throw IOException("closed")
         blocks[index]?.let { return it }
-        val block = FutureTask { fetch(index) }
+        val block = FutureTask { cache.get(song, index) { fetch(index) }.also { known = it.total } }
         blocks[index] = block
         while (blocks.size > this.ahead + 4) {
             val far = if (index - blocks.firstKey() > blocks.lastKey() - index) blocks.firstKey() else blocks.lastKey()
@@ -133,7 +135,6 @@ class RangeReader(
             if (closed) break
             try {
                 return fetchOnce(index, failed).also {
-                    known = it.total
                     if (failed) log("read: back at block $index, attempt $attempt")
                 }
             } catch (e: IOException) {
