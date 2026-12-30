@@ -39,8 +39,13 @@ object SpikeLog {
     private var dir: File? = null
     private var build = ""
 
+    private val IPV4 = Regex("""(?<![\d.])\d{1,3}(\.\d{1,3}){3}(?![\d.])""")
+
     /** The address the user typed: masked even if it is not a known kind of NAS name. */
     @Volatile var host = ""
+
+    /** The QuickConnect ID the user typed. */
+    @Volatile var quickConnectId = ""
 
     /** Newest first. Changed on the main thread only. */
     val lines = mutableStateListOf<String>()
@@ -62,10 +67,18 @@ object SpikeLog {
         }
     }
 
-    /** Callable from any thread. */
-    @Synchronized
+    /** Masks what identifies the NAS. Callable from any thread. */
     fun add(message: String) {
-        val masked = (if (host.isEmpty()) message else message.replace(host, "<nas>")).replace(NAS_NAMES, "<nas>")
+        var masked = message
+        if (host.isNotEmpty()) masked = masked.replace(host, "<nas>", ignoreCase = true)
+        masked = masked.replace(NAS_NAMES, "<nas>").replace(IPV4, "<ip>")
+        if (quickConnectId.isNotEmpty()) masked = masked.replace(quickConnectId, "<id>", ignoreCase = true)
+        addMasked(masked)
+    }
+
+    /** For a text already masked in its own way, such as the reports of the probe. */
+    @Synchronized
+    fun addMasked(masked: String) {
         val now = LocalDateTime.now()
         val line = "${now.format(TIME)}  $masked"
         dir?.let { runCatching { File(it, "${now.toLocalDate()}.txt").appendText(line + "\n") } }
