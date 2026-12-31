@@ -1,6 +1,6 @@
 package io.github.inobody92.sillon
 
-/** What the players asked of [NasDocuments] last, and what they were told. In memory only, for [ReportActivity]. */
+/** What the players asked of [NasDocuments] last, and what they were told. In memory only, for [ExploreView]. */
 object PlayerCalls {
     class Call(val at: Long, val player: String, val id: String, val what: String, val answer: String)
 

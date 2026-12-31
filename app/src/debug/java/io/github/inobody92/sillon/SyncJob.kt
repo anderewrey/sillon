@@ -22,7 +22,7 @@ import java.io.IOException
 import kotlin.concurrent.thread
 
 /**
- * Runs [ScanSync] with the screen off, on a network without a limit only: Android stops it when that network goes, and
+ * Runs [ScanSync] with the screen off, on a network without a limit unless the user says otherwise: Android stops it when that network goes, and
  * starts it again later. When the user starts it, Android 14 and later let it run as long as it takes, with a
  * notification. Otherwise it goes on by turns of about ten minutes.
  */
@@ -129,9 +129,10 @@ class SyncJob : JobService() {
             if (left == 0) return
             NasLibrary.lastEnd = null
             fun job() = JobInfo.Builder(JOB, ComponentName(context, SyncJob::class.java))
+            val wifiOnly = NasLibrary.Sync(context).wifiOnly
             if (shown && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 val network = NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                    .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+                    .apply { if (wifiOnly) addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) }
                     .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build()
                 val bytes = ScanSync.estimate(left ?: 1000, store.used, NasLibrary.limit(context))
                 val asked = runCatching {
@@ -140,7 +141,7 @@ class SyncJob : JobService() {
                 if (asked.getOrNull() == JobScheduler.RESULT_SUCCESS) return
                 SpikeLog.add("sync: Android refuses the long form, ${asked.exceptionOrNull()?.let { it::class.simpleName }.orEmpty()}")
             }
-            scheduler.schedule(job().setRequiredNetworkType(JobInfo.NETWORK_TYPE_UNMETERED).build())
+            scheduler.schedule(job().setRequiredNetworkType(if (wifiOnly) JobInfo.NETWORK_TYPE_UNMETERED else JobInfo.NETWORK_TYPE_ANY).build())
         }
 
         fun cancel(context: Context) {

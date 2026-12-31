@@ -101,7 +101,7 @@ jobs:
       - name: Nom de l'APK
         run: |
           mkdir -p apk
-          cp app/build/outputs/apk/debug/app-debug.apk "apk/sillon-test-v27-${GITHUB_SHA::7}.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "apk/sillon-test-v28-${GITHUB_SHA::7}.apk"
 
       # Sans zip : un téléphone télécharge l'APK et l'installe directement. L'artefact porte le nom du fichier.
       - name: APK debug

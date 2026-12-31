@@ -13,7 +13,7 @@
     <string name="sync_later">Goes on by itself, once on Wi-Fi.</string>
     <string name="sync_needs">%1$d songs to prepare: about %2$s, for a while. %3$s are free.</string>
     <string name="sync_start">Prepare the songs</string>
-    <string name="sync_stop">Stop</string>
+    <string name="sync_stop">Pause</string>
     <string name="sync_again">Prepare all again</string>
     <string name="sync_limit">Space allowed: %1$d GB</string>
     <string name="sync_limit_title">Space for the songs prepared</string>

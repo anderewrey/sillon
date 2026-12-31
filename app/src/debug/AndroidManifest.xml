@@ -30,13 +30,20 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-        <!-- What Audio Station answers, beside what the players see. -->
+        <!-- The mini-app as it is meant to be: the spike screen above stays for the trials. -->
         <activity
-            android:name=".ReportActivity"
-            android:exported="false"
-            android:label="@string/report_title"
-            android:parentActivityName=".DsmSpikeActivity"
-            android:taskAffinity="io.github.inobody92.sillon.dsmspike" />
+            android:name=".MiniAppActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden"
+            android:exported="true"
+            android:label="@string/mini_name"
+            android:taskAffinity="io.github.inobody92.sillon.miniapp"
+            android:theme="@android:style/Theme.DeviceDefault.DayNight"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
         <!-- Trial (step 4b): the NAS as a folder of Android's file picker, for other music players. -->
         <provider
             android:name=".NasDocuments"

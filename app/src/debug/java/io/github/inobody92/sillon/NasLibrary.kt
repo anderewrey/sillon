@@ -146,7 +146,7 @@ object NasLibrary {
         return minOf(Sync(context).limitGb * GB, store.used + home(context).usableSpace - LEFT_FREE).coerceAtLeast(0)
     }
 
-    class State(val text: String, val running: Boolean, val left: Int)
+    class State(val text: String, val running: Boolean, val left: Int, val songs: Int = 0, val used: Long = 0, val limit: Long = 0)
 
     /** For the screen and the notification. Looks at every song: not for the main thread. */
     fun state(context: Context): State {
@@ -172,7 +172,7 @@ object NasLibrary {
             Sync(context).on && lastEnd != ScanSync.End.DONE -> context.getString(R.string.sync_later)
             else -> context.getString(R.string.sync_needs, left, size(minOf(ScanSync.estimate(left, store.used, limit), limit)), size(home(context).usableSpace))
         }
-        return State(lines.joinToString("\n"), now != null, left)
+        return State(lines.joinToString("\n"), now != null, left, songs.size, store.used, limit)
     }
 
     /** The user's choices. */
@@ -183,6 +183,11 @@ object NasLibrary {
         var on: Boolean
             get() = prefs.getBoolean("on", false)
             set(value) = prefs.edit().putBoolean("on", value).apply()
+
+        /** Or on any network, at the user's cost. */
+        var wifiOnly: Boolean
+            get() = prefs.getBoolean("wifi_only", true)
+            set(value) = prefs.edit().putBoolean("wifi_only", value).apply()
 
         var limitGb: Int
             get() = prefs.getInt("limit_gb", 4)

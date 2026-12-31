@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="report_title">What Audio Station reports</string>
+    <string name="report_title">Audio Station</string>
     <string name="report_help">Asked of the NAS right now. Nothing is changed or played.</string>
     <string name="report_folders">Folders</string>
     <string name="report_albums">Albums</string>

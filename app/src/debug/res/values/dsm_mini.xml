@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mini_name">DSM Audio TEST</string>
+    <string name="mini_home">Home</string>
+    <string name="mini_explore">Explore</string>
+    <string name="mini_settings">Settings</string>
+    <string name="mini_nas">Address or QuickConnect ID</string>
+    <string name="mini_account">Account</string>
+    <string name="mini_password">Password</string>
+    <string name="mini_otp">OTP code</string>
+    <string name="mini_log_in">Log in</string>
+    <string name="mini_log_out">Log out</string>
+    <string name="mini_cancel">Cancel</string>
+    <string name="mini_retry">Try again</string>
+    <string name="mini_connecting">Connecting…</string>
+    <string name="mini_logged_out">Log in to share the music of the NAS.</string>
+    <string name="mini_connected">Connected to %1$s, by %2$s.</string>
+    <string name="mini_space">Space: %1$s of %2$s</string>
+    <string name="mini_percent">Preparation: %1$d %%</string>
+    <string name="mini_log_in_first">Log in first, on the Home screen.</string>
+    <string name="mini_wifi">Prepare the songs on Wi-Fi only</string>
+    <string name="mini_log">Save the log to Downloads</string>
+    <string name="mini_saved">Saved in Downloads: %1$s</string>
+    <string name="mini_not_saved">Not saved: %1$s</string>
+    <string name="mini_failed">Failed: %1$s</string>
+    <string name="mini_otp_needed">Enter the code of your authenticator app.</string>
+    <string name="mini_wrong">Wrong account or password. The NAS may block this phone after a few failures.</string>
+    <string name="mini_no_nas">The NAS does not answer. Check the network and the address.</string>
+    <string name="brief_folder_cover">Audio Station: a cover for the folder</string>
+    <string name="brief_song_cover">Audio Station: a cover for the songs, none for the folder</string>
+    <string name="brief_no_cover">Audio Station: no cover</string>
+    <string name="brief_offered">Offered to the players: folder.jpg</string>
+    <string name="brief_not_offered">Offered to the players: no image</string>
+    <string name="brief_asked">%1$s: asked for %2$s at %3$s</string>
+    <string name="brief_not_asked">Players: nothing asked since %1$s</string>
+    <string name="brief_this_folder">this folder</string>
+</resources>

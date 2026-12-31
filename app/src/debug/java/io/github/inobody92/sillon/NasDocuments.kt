@@ -110,7 +110,7 @@ class NasDocuments : DocumentsProvider() {
             cursor
         }
 
-    /** Remembers for [ReportActivity] what a player asked. Not what that screen asks itself. */
+    /** Remembers for [ExploreView] what a player asked. Not what that screen asks itself. */
     private fun <T> noted(id: String, what: String, answer: (T) -> String, work: () -> T): T {
         val player = callingPackage
         if (player == context!!.packageName) return work()

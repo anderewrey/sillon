@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mini_name">DSM Audio TEST</string>
+    <string name="mini_home">Accueil</string>
+    <string name="mini_explore">Explorer</string>
+    <string name="mini_settings">Réglages</string>
+    <string name="mini_nas">Adresse ou identifiant QuickConnect</string>
+    <string name="mini_account">Compte</string>
+    <string name="mini_password">Mot de passe</string>
+    <string name="mini_otp">Code OTP</string>
+    <string name="mini_log_in">Se connecter</string>
+    <string name="mini_log_out">Se déconnecter</string>
+    <string name="mini_cancel">Annuler</string>
+    <string name="mini_retry">Réessayer</string>
+    <string name="mini_connecting">Connexion…</string>
+    <string name="mini_logged_out">Connectez-vous pour partager la musique du NAS.</string>
+    <string name="mini_connected">Connecté à %1$s, par %2$s.</string>
+    <string name="mini_space">Espace : %1$s sur %2$s</string>
+    <string name="mini_percent">Préparation : %1$d %%</string>
+    <string name="mini_log_in_first">Connectez-vous d’abord, dans l’écran Accueil.</string>
+    <string name="mini_wifi">Préparer les chansons en Wi-Fi seulement</string>
+    <string name="mini_log">Enregistrer le journal dans Téléchargements</string>
+    <string name="mini_saved">Enregistré dans Téléchargements : %1$s</string>
+    <string name="mini_not_saved">Non enregistré : %1$s</string>
+    <string name="mini_failed">Échec : %1$s</string>
+    <string name="mini_otp_needed">Entrez le code de votre application d’authentification.</string>
+    <string name="mini_wrong">Compte ou mot de passe incorrect. Le NAS peut bloquer ce téléphone après quelques échecs.</string>
+    <string name="mini_no_nas">Le NAS ne répond pas. Vérifiez le réseau et l’adresse.</string>
+    <string name="brief_folder_cover">Audio Station : pochette du dossier trouvée</string>
+    <string name="brief_song_cover">Audio Station : pochette pour les chansons, pas pour le dossier</string>
+    <string name="brief_no_cover">Audio Station : pas de pochette</string>
+    <string name="brief_offered">Offert aux lecteurs : folder.jpg</string>
+    <string name="brief_not_offered">Offert aux lecteurs : aucune image</string>
+    <string name="brief_asked">%1$s : a demandé %2$s à %3$s</string>
+    <string name="brief_not_asked">Lecteurs : rien demandé depuis %1$s</string>
+    <string name="brief_this_folder">ce dossier</string>
+</resources>

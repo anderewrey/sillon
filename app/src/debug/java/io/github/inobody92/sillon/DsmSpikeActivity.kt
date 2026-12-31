@@ -424,7 +424,7 @@ private fun SpikeScreen(m: SpikeModel) {
         if (m.loggedIn) item { SyncPanel() }
         if (m.loggedIn) item {
             val context = LocalContext.current
-            OutlinedButton(onClick = { context.startActivity(Intent(context, ReportActivity::class.java)) }) { Text(stringResource(R.string.report_title)) }
+            OutlinedButton(onClick = { context.startActivity(Intent(context, MiniAppActivity::class.java)) }) { Text(stringResource(R.string.mini_name)) }
         }
         item { OutlinedButton(onClick = { m.showDebug = true }) { Text("Debug") } }
         items(SpikeLog.lines.take(if (m.loggedIn) 6 else 40)) {

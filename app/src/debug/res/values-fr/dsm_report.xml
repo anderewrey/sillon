@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="report_title">Ce qu’Audio Station rapporte</string>
+    <string name="report_title">Audio Station</string>
     <string name="report_help">Demandé au NAS à l’instant même. Rien n’est modifié ni joué.</string>
     <string name="report_folders">Dossiers</string>
     <string name="report_albums">Albums</string>
