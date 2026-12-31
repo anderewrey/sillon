@@ -12,6 +12,8 @@ data class NasItem(
     val size: Long? = null,
     val tags: Map<String, Any?> = emptyMap(),
     val id: String = "",
+    /** Where a folder is on the NAS. */
+    val path: String = "",
 )
 
 /**
