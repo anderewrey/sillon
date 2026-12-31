@@ -45,6 +45,9 @@ object NasLibrary {
 
     fun store(context: Context): ScanStore? = kept(context)?.store
 
+    /** The images of [FolderCovers]. */
+    fun covers(context: Context): File? = kept(context)?.dir?.resolve("covers")
+
     /** Nothing is loaded before a login. */
     @Synchronized
     private fun kept(context: Context): Kept? {

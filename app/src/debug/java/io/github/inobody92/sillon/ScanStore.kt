@@ -180,6 +180,8 @@ class ScanStore(private val dir: File, private val keepMs: Long = 24 * 3_600_000
         private const val DATA = "part"
         private const val SCANNED = "scanned"
 
-        fun hash(text: String) = MessageDigest.getInstance("SHA-256").digest(text.toByteArray()).take(8).joinToString("") { "%02x".format(it) }
+        fun hash(text: String) = hash(text.toByteArray())
+
+        fun hash(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).take(8).joinToString("") { "%02x".format(it) }
     }
 }
