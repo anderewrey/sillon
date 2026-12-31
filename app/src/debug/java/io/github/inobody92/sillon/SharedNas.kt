@@ -89,13 +89,12 @@ object SharedNas {
     /**
      * An Audio Station call as DSM answers it, with the session of dsm-client. For [FolderCapture] only.
      */
-    suspend fun rawCall(dsm: DsmClient, cgi: String, params: Map<String, String>): RawResponse {
-        val first = rawCallOnce(dsm, cgi, params)
-        val code = first.json?.optJSONObject("error")?.optInt("code") ?: return first
-        if (code !in SESSION_ERRORS) return first
-        dsm.checkSession()
-        return rawCallOnce(dsm, cgi, params)
-    }
+    suspend fun rawCall(dsm: DsmClient, cgi: String, params: Map<String, String>): RawResponse =
+        withSession({ sidOf(dsm) }, dsm::checkSession, { errorCode(it.json) }) { rawCallOnce(dsm, cgi, params) }
+
+    private fun sidOf(dsm: DsmClient) = dsm.streamUrl("x").toHttpUrl().queryParameter("_sid")
+
+    private fun errorCode(answer: JSONObject?) = answer?.optJSONObject("error")?.optInt("code")
 
     private fun rawCallOnce(dsm: DsmClient, cgi: String, params: Map<String, String>): RawResponse {
         val stream = dsm.streamUrl("x").toHttpUrl()
@@ -121,13 +120,10 @@ object SharedNas {
     suspend fun cover(dsm: DsmClient, method: String, id: String, bare: Boolean) = cover(dsm, mapOf("method" to method, "id" to id), bare)
 
     /** The cover that [of] names, or why there is none. With [bare], DSM may give an image of its own. */
-    suspend fun cover(dsm: DsmClient, of: Map<String, String>, bare: Boolean): CoverReply {
-        val first = coverOnce(dsm, of, bare)
-        val code = if (first.bytes.size > 200) null else runCatching { JSONObject(first.bytes.decodeToString()).getJSONObject("error").getInt("code") }.getOrNull()
-        if (code !in SESSION_ERRORS) return first
-        dsm.checkSession()
-        return coverOnce(dsm, of, bare)
-    }
+    suspend fun cover(dsm: DsmClient, of: Map<String, String>, bare: Boolean): CoverReply = withSession(
+        { sidOf(dsm) }, dsm::checkSession,
+        { reply -> if (reply.mime != null || reply.bytes.size > 200) null else errorCode(runCatching { JSONObject(reply.bytes.decodeToString()) }.getOrNull()) },
+    ) { coverOnce(dsm, of, bare) }
 
     private fun coverOnce(dsm: DsmClient, of: Map<String, String>, bare: Boolean): CoverReply {
         val stream = dsm.streamUrl("x").toHttpUrl()
@@ -167,8 +163,6 @@ object SharedNas {
         "mobile data".takeIf { now?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true },
         "VPN".takeIf { now?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true },
     ).joinToString(" + ").ifEmpty { "another kind" }
-
-    private val SESSION_ERRORS = setOf(105, 106, 107, 119)
 }
 
 class RawResponse(
