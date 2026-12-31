@@ -19,6 +19,7 @@ class ScanAhead(
     private val cache: BlockCache,
     private val listed: (folder: String) -> List<NasItem>?,
     private val allowed: () -> Boolean,
+    private val ready: (NasItem) -> Boolean = { false },
     private val fetch: (song: String, index: Long) -> Block,
     private val log: (String) -> Unit = {},
     private val now: () -> Long,
@@ -36,6 +37,9 @@ class ScanAhead(
 
         /** [downloaded] by the player's own reading, which went to this many separate [places] of the song. */
         fun close(downloaded: Long, places: Int) = closed(this, downloaded, places)
+
+        /** Whether that many [places] read tell a scan from a cover shown, or a song played from its start. */
+        fun wasScan(places: Int) = places >= MIN_PLACES
     }
 
     private val pool = Executors.newFixedThreadPool(threads) { Thread(it, "nas-scan").apply { isDaemon = true } }
@@ -74,9 +78,9 @@ class ScanAhead(
         }
         if (started) {
             timer.schedule({ endIfIdle() }, idleMs, TimeUnit.MILLISECONDS)
-            val coming = files.drop(place + 1).take(songs).map { it.key }
+            val coming = files.drop(place + 1).take(songs).filterNot(ready).map { it.key }
             next = coming.toSet()
-            if (mayPrepare()) (listOf(item.key) + coming).filter { prepared.add(it) }.forEach { song -> pool.execute { prepare(song) } }
+            if (mayPrepare()) (listOfNotNull(item.key.takeUnless { ready(item) }) + coming).filter { prepared.add(it) }.forEach { song -> pool.execute { prepare(song) } }
         }
         return opening
     }
@@ -157,7 +161,7 @@ class ScanAhead(
         }
 
         /** Size of the ID3v2 tag at the start of an MP3, or 0. */
-        private fun tagSize(bytes: ByteArray): Long {
+        fun tagSize(bytes: ByteArray): Long {
             if (bytes.size < 10 || bytes[0] != 'I'.code.toByte() || bytes[1] != 'D'.code.toByte() || bytes[2] != '3'.code.toByte()) return 0
             return 10 + (6..9).fold(0L) { size, i -> (size shl 7) or (bytes[i].toLong() and 0x7f) }
         }

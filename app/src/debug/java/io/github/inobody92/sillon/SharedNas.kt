@@ -37,6 +37,15 @@ object SharedNas {
         override fun log(level: LogLevel, message: String) = SpikeLog.add("[rust ${level.name.lowercase()}] $message")
     }
 
+    /** When a player read last, in the time of [SystemClock.elapsedRealtime]. */
+    @Volatile var readAt = -3_600_000L
+
+    /** One store per NAS, whatever its address of the day. */
+    fun keyOf(nas: String) = if (isId(nas)) "quickconnect:${nas.trim().lowercase()}" else nas.trim().trimEnd('/')
+
+    /** The NAS typed last. */
+    fun saved(context: Context) = context.getSharedPreferences("dsm_spike", Context.MODE_PRIVATE).getString("nas", null).orEmpty()
+
     fun isId(nas: String) = nas.isNotBlank() && "." !in nas && "://" !in nas
 
     /** Replaces the client. No network access here. */
@@ -49,9 +58,7 @@ object SharedNas {
         client?.close()
         client = null
         blocks.clear()
-        // One store per NAS, whatever its address of the day.
-        val key = if (isId(nas)) "quickconnect:${nas.trim().lowercase()}" else nas.trim().trimEnd('/')
-        val secrets = KeystoreSecretStore(app, key)
+        val secrets = KeystoreSecretStore(app, keyOf(nas))
         val dsm = if (isId(nas) && relayOnly) DsmClient.quickConnectByRelay(nas, secrets, logger) else DsmClient(nas, secrets, logger)
         return dsm.also { client = it }
     }
@@ -59,7 +66,7 @@ object SharedNas {
     /** For another app that comes first: takes up the login remembered by the test screen. */
     suspend fun open(context: Context): DsmClient = opening.withLock {
         client?.let { return it }
-        val nas = context.getSharedPreferences("dsm_spike", Context.MODE_PRIVATE).getString("nas", null).orEmpty()
+        val nas = saved(context)
         if (nas.isBlank()) throw IOException("log in with the DSM spike screen first")
         val dsm = connect(context, nas)
         try {

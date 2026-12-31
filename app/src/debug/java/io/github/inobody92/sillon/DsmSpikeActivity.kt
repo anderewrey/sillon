@@ -31,14 +31,18 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentType
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -66,6 +70,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -231,6 +236,8 @@ class SpikeModel(app: Application) : AndroidViewModel(app) {
         loggedIn = true
         // Now that a screen is shown: Android refuses it later.
         ShareService.start(getApplication())
+        NasLibrary.refresh(getApplication())
+        if (NasLibrary.Sync(getApplication()).on) withContext(Dispatchers.Default) { SyncJob.start(getApplication(), shown = true) }
         return "${page.total} albums"
     }
 
@@ -240,6 +247,8 @@ class SpikeModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun login() = start("login") {
+        // Another account may see other songs.
+        if (prefs.getString("nas", null) != nas.trim() || prefs.getString("account", null) != account.trim()) NasLibrary.forget(getApplication())
         prefs.edit().putString("nas", nas.trim()).putString("account", account.trim()).apply()
         val dsm = connect()
         val code = otp.trim().ifEmpty { null }
@@ -254,6 +263,8 @@ class SpikeModel(app: Application) : AndroidViewModel(app) {
         stop()
         client!!.logout()
         ShareService.stop(getApplication())
+        NasLibrary.Sync(getApplication()).on = false
+        NasLibrary.forget(getApplication())
         loggedIn = false
         album = null
         "done"
@@ -409,6 +420,7 @@ private fun SpikeScreen(m: SpikeModel) {
                 if (m.album != null) OutlinedButton(onClick = { m.album = null }) { Text("Albums") }
             }
         }
+        if (m.loggedIn) item { SyncPanel() }
         item { OutlinedButton(onClick = { m.showDebug = true }) { Text("Debug") } }
         items(SpikeLog.lines.take(if (m.loggedIn) 6 else 40)) {
             Text(it, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
@@ -429,6 +441,52 @@ private fun SpikeScreen(m: SpikeModel) {
                     Line(mark + listOfNotNull(it.track?.toString(), it.title).joinToString(". "), listOf(it.artist, time)) { m.play(it) }
                 }
             }
+        }
+    }
+}
+
+/** What [NasLibrary] keeps on the phone for the players. */
+@Composable
+private fun SyncPanel() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var state by remember { mutableStateOf<NasLibrary.State?>(null) }
+    var on by remember { mutableStateOf(false) }
+    var limit by remember { mutableStateOf(NasLibrary.Sync(context).limitGb) }
+    suspend fun look() {
+        state = withContext(Dispatchers.Default) { NasLibrary.state(context) }
+        val ended = NasLibrary.lastEnd
+        on = state!!.running || NasLibrary.Sync(context).on && state!!.left > 0 && (ended == null || ended == ScanSync.End.FAILED)
+    }
+    LaunchedEffect(Unit) {
+        while (true) {
+            look()
+            delay(1000)
+        }
+    }
+    val now = state ?: return
+    Column {
+        Text(stringResource(R.string.sync_title))
+        Text(stringResource(R.string.sync_help), fontSize = 12.sp)
+        Text(now.text, Modifier.padding(vertical = 4.dp), fontSize = 14.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(enabled = NasLibrary.catalog(context) != null, onClick = {
+                val choice = NasLibrary.Sync(context)
+                if (on) {
+                    choice.on = false
+                    SyncJob.cancel(context)
+                } else {
+                    if (now.left == 0) NasLibrary.store(context)?.forgetScans()
+                    choice.on = true
+                    SyncJob.start(context, shown = true)
+                }
+                scope.launch { look() }
+            }) { Text(stringResource(if (on) R.string.sync_stop else if (now.left == 0) R.string.sync_again else R.string.sync_start)) }
+            OutlinedButton(onClick = {
+                limit = NasLibrary.limits.let { it[(it.indexOf(limit) + 1) % it.size] }
+                NasLibrary.Sync(context).limitGb = limit
+                scope.launch { look() }
+            }) { Text(stringResource(R.string.sync_limit, limit)) }
         }
     }
 }

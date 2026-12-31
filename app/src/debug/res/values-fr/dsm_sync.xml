@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sync_title">Scans plus rapides</string>
+    <string name="sync_help">Télécharge d’avance les petites parties de chaque chanson qu’un lecteur lit pour la scanner. En Wi-Fi seulement, et jamais pendant qu’un lecteur lit.</string>
+    <string name="sync_channel">Préparation des chansons pour un scan</string>
+    <string name="sync_listing">Lecture de la liste des chansons du NAS…</string>
+    <string name="sync_list">%1$d chansons sur le NAS, liste lue %2$s.</string>
+    <string name="sync_progress">%1$d sur %2$d prêtes, %3$s sur ce téléphone. %4$d scannées par un lecteur.</string>
+    <string name="sync_running">Téléchargement en cours. Vous pouvez quitter cet écran.</string>
+    <string name="sync_waiting">En pause pendant qu’un lecteur lit le NAS.</string>
+    <string name="sync_done">Tout est prêt : scannez les dossiers dans votre lecteur. L’espace se libère le lendemain.</string>
+    <string name="sync_full">Les %1$s permis sont utilisés. Scannez les premiers dossiers dans votre lecteur, puis revenez continuer.</string>
+    <string name="sync_later">Continue tout seul, dès que le Wi-Fi est là.</string>
+    <string name="sync_needs">%1$d chansons à préparer : environ %2$s, pour un temps. %3$s sont libres.</string>
+    <string name="sync_start">Préparer les chansons</string>
+    <string name="sync_stop">Arrêter</string>
+    <string name="sync_again">Tout préparer de nouveau</string>
+    <string name="sync_limit">Espace permis : %1$d Go</string>
+    <string name="sync_limit_title">Espace pour les chansons préparées</string>
+    <string name="sync_gb">%1$d Go</string>
+</resources>

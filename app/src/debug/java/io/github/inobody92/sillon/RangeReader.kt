@@ -21,7 +21,7 @@ import java.util.concurrent.atomic.AtomicLong
  * are fetched at once, so that playing stays ahead on a slow network. A block the player waits for never queues behind
  * those read ahead.
  *
- * A block of [song] that [cache] holds is not downloaded again.
+ * A block of [song] that [cache] holds is not downloaded again, nor what [kept] holds on disk.
  *
  * [url] gives the URL of the song; it is told when the last one failed. Called from any thread.
  */
@@ -33,13 +33,14 @@ class RangeReader(
     private val pauseMs: Long = 3000,
     private val song: String = "",
     private val cache: BlockCache = BlockCache(0, 0) { 0 },
+    private val kept: ScanStore.Kept? = null,
     private val log: (String) -> Unit = {},
     private val url: (failed: Boolean) -> String,
 ) : AutoCloseable {
     private val pool = Executors.newFixedThreadPool(4) { Thread(it, "nas-read").apply { isDaemon = true } }
     private val blocks = TreeMap<Long, FutureTask<Block>>()
     @Volatile private var closed = false
-    @Volatile private var known: Long = -1
+    @Volatile private var known: Long = kept?.total ?: -1
     private val received = AtomicLong()
 
     // The last block read, and how many were read in a row up to it. Guarded by [blocks].
@@ -74,6 +75,10 @@ class RangeReader(
     fun read(position: Long, count: Int, data: ByteArray): Int {
         val end = minOf(position + count, size)
         var at = position
+        if (at < end && kept?.read(at, (end - at).toInt(), data) == true) {
+            for (index in at / blockSize..(end - 1) / blockSize) follow(index)
+            return (end - at).toInt()
+        }
         if (at < end) {
             follow(at / blockSize)
             // A read may lie over two blocks: both at once.
@@ -120,14 +125,18 @@ class RangeReader(
         try {
             return block.get()
         } catch (e: ExecutionException) {
-            throw IOException(e.cause?.message ?: "read failed")
+            throw e.cause as? ChangedException ?: IOException(e.cause?.message ?: "read failed")
         }
     }
 
     private fun start(index: Long, ahead: Boolean): FutureTask<Block> = synchronized(blocks) {
         if (closed) throw IOException("closed")
         blocks[index]?.let { return it }
-        val block = FutureTask { cache.get(song, index) { fetch(index) }.also { known = it.total } }
+        val block = FutureTask { cache.get(song, index) { fetch(index) }.also {
+            // Nothing of the two files must mix: the player opens the song again.
+            if (kept != null && it.total != kept.total) throw ChangedException()
+            known = it.total
+        } }
         blocks[index] = block
         while (blocks.size > this.ahead + 4) {
             val far = if (index - blocks.firstKey() > blocks.lastKey() - index) blocks.firstKey() else blocks.lastKey()
@@ -165,21 +174,28 @@ class RangeReader(
         closed = true
         pool.shutdownNow()
         synchronized(blocks) { blocks.clear() }
+        kept?.close()
     }
 }
 
 /** Asks once for block [index] of the song at [url]. */
-fun fetchBlock(http: OkHttpClient, url: String, index: Long, blockSize: Int): Block {
-    val first = index * blockSize
-    val request = Request.Builder().url(url).header("Range", "bytes=$first-${first + blockSize - 1}").build()
+fun fetchBlock(http: OkHttpClient, url: String, index: Long, blockSize: Int) =
+    fetchRange(http, url, index * blockSize, (index + 1) * blockSize - 1)
+
+/** Asks once for the bytes [first] to [last] of the song at [url]. Less only at its end. */
+fun fetchRange(http: OkHttpClient, url: String, first: Long, last: Long): Block {
+    val request = Request.Builder().url(url).header("Range", "bytes=$first-$last").build()
     http.newCall(request).execute().use { response ->
         // An ended session answers 200 with a JSON error.
         if (response.code != 206) throw NotAudioException()
         val total = response.header("Content-Range")?.substringAfterLast('/')?.toLongOrNull() ?: throw NotAudioException()
         val bytes = response.body!!.bytes()
-        if (bytes.size.toLong() != minOf(blockSize.toLong(), total - first)) throw NotAudioException()
+        if (bytes.size.toLong() != minOf(last + 1, total) - first) throw NotAudioException()
         return Block(bytes, total)
     }
 }
 
 private class NotAudioException : IOException()
+
+/** The song is not the one whose parts are on disk any more. */
+class ChangedException : IOException()

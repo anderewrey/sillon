@@ -34,9 +34,16 @@ import java.io.IOException
 class NasDocuments : DocumentsProvider() {
     private val root = folder(ROOT, "NAS (Sillon TEST)").copy(id = ROOT)
 
-    private val tree = NasTree(root, KEEP_MS, SystemClock::elapsedRealtime) { parent ->
+    private val tree = NasTree(root, KEEP_MS, SystemClock::elapsedRealtime, NasLibrary::version) { parent ->
         if (parent === root) return@NasTree TOP
         SpikeLog.init(context!!)
+        NasLibrary.refresh(context!!)
+        // The key of a folder found in this list is empty: only its path counts.
+        if (parent.id == FOLDERS_NAME || parent.id.startsWith("$FOLDERS_NAME/")) NasLibrary.catalog(context!!)?.let { songs ->
+            val items = songs.children(parent.id.removePrefix(FOLDERS_NAME))
+            SpikeLog.add("documents: ${items?.size} items from the phone for $callingPackage")
+            return@NasTree items ?: throw FileNotFoundException("not on the NAS any more")
+        }
         val start = SystemClock.elapsedRealtime()
         nas { list(it, parent.key) }.also {
             SpikeLog.add("documents: ${it.size} items in ${SystemClock.elapsedRealtime() - start} ms for $callingPackage")
@@ -46,6 +53,7 @@ class NasDocuments : DocumentsProvider() {
 
     private val scan = ScanAhead(
         SharedNas.blocks, tree::listed, { SharedNas.unmetered(context!!) },
+        ready = { NasLibrary.store(context!!)?.has(it) == true },
         fetch = { song, index -> fetchBlock(SharedNas.http, nas { it.streamUrl(song) }, index, BLOCK_SIZE) },
         log = SpikeLog::add, now = SystemClock::elapsedRealtime, blockSize = BLOCK_SIZE,
     )
@@ -114,7 +122,9 @@ class NasDocuments : DocumentsProvider() {
         SpikeLog.add("documents: open $song for $callingPackage")
         ShareService.start(context)
         val opening = scan.opened(item)
-        val reader = RangeReader(SharedNas.http, BLOCK_SIZE, song = song, cache = SharedNas.blocks, log = { SpikeLog.add("documents: $song $it") }) { failed ->
+        val store = NasLibrary.store(context)
+        val kept = store?.open(item)
+        val reader = RangeReader(SharedNas.http, BLOCK_SIZE, song = song, cache = SharedNas.blocks, kept = kept, log = { SpikeLog.add("documents: $song $it") }) { failed ->
             nas { dsm ->
                 if (failed) dsm.checkSession()
                 dsm.streamUrl(song)
@@ -129,6 +139,7 @@ class NasDocuments : DocumentsProvider() {
             override fun onGetSize() = attempt { reader.size }
 
             override fun onRead(offset: Long, size: Int, data: ByteArray): Int = attempt {
+                SharedNas.readAt = SystemClock.elapsedRealtime()
                 reader.read(offset, size, data).also {
                     bytes += it
                     reads.add(offset, it)
@@ -140,6 +151,7 @@ class NasDocuments : DocumentsProvider() {
                 try {
                     return work()
                 } catch (e: Exception) {
+                    if (e is ChangedException) store?.drop(item)
                     SpikeLog.add("documents: $song failed, ${e::class.simpleName}")
                     throw ErrnoException("read", OsConstants.EIO)
                 } finally {
@@ -150,8 +162,10 @@ class NasDocuments : DocumentsProvider() {
             }
 
             override fun onRelease() {
-                SpikeLog.add("documents: close $song, $bytes bytes read, ${reader.downloaded} downloaded, blocks ${reader.places}, ${reader.remembered} from memory")
-                opening.close(reader.downloaded, reader.runs().size)
+                SpikeLog.add("documents: close $song, $bytes bytes read, ${reader.downloaded} downloaded, blocks ${reader.places}, ${reader.remembered} from ${if (kept == null) "memory" else "the phone"}")
+                val places = reader.runs().size
+                opening.close(reader.downloaded, places)
+                if (opening.wasScan(places)) runCatching { store?.scanned(item) }
                 PlayerTrace.note { "$caller closes \"$documentId\" ($song), ${item.size} bytes long, reads $reads" }
                 reader.close()
                 thread.quitSafely()
@@ -257,13 +271,6 @@ class NasDocuments : DocumentsProvider() {
         } while (page.folders.size + page.songs.size > 0 && size < page.total.toInt())
     }
 
-    /** Under the name of its file. */
-    private fun fileOf(song: Song): NasItem {
-        val file = song.path.substringAfterLast('/').ifEmpty { "${song.id}.mp3" }
-        val tags = tags(song.title, song.artist, song.album, song.albumArtist, song.durationSeconds.toLong())
-        return NasItem(song.id, file, mimeOf(file.substringAfterLast('.', "mp3")), size = song.fileSize?.toLong(), tags = tags)
-    }
-
     private fun song(song: Song, numbered: Boolean): NasItem {
         val extension = when (val codec = song.codec.lowercase()) {
             "aac", "alac", "" -> "m4a"
@@ -294,14 +301,6 @@ class NasDocuments : DocumentsProvider() {
     private fun encode(text: String) = java.net.URLEncoder.encode(text, "UTF-8")
 
     private fun decode(text: String) = java.net.URLDecoder.decode(text, "UTF-8")
-
-    private fun mimeOf(extension: String) = when (extension.lowercase()) {
-        "mp3" -> "audio/mpeg"
-        "m4a", "m4b", "mp4", "aac" -> "audio/mp4"
-        "ogg", "oga", "opus" -> "audio/ogg"
-        "wma" -> "audio/x-ms-wma"
-        else -> "audio/${extension.lowercase()}"
-    }
 
     private companion object {
         const val ROOT = "root"
