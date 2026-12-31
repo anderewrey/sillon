@@ -116,9 +116,6 @@ object SharedNas {
         }
     }
 
-    /** For [FolderCovers] only. */
-    suspend fun cover(dsm: DsmClient, method: String, id: String, bare: Boolean) = cover(dsm, mapOf("method" to method, "id" to id), bare)
-
     /** The cover that [of] names, or why there is none. With [bare], DSM may give an image of its own. */
     suspend fun cover(dsm: DsmClient, of: Map<String, String>, bare: Boolean): CoverReply = withSession(
         { sidOf(dsm) }, dsm::checkSession,

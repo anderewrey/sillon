@@ -266,10 +266,9 @@ class NasDocuments : DocumentsProvider() {
 
     // -- Trial: the cover of a folder, as the file that Musicolet looks for. It is in no listing.
 
-    private val covers = FolderCovers(
-        { NasLibrary.covers(context!!) }, SpikeLog::add,
-        embedded = { song -> FolderCovers.embeddedIn(fetchBlock(SharedNas.http, nas { it.streamUrl(song) }, 0, BLOCK_SIZE).bytes) },
-    ) { method, id, bare -> nas { SharedNas.cover(it, method, id, bare) } }
+    private val covers = FolderCovers({ NasLibrary.covers(context!!) }, SpikeLog::add) { id ->
+        nas { SharedNas.cover(it, mapOf("method" to "getfoldercover", "id" to id), bare = true) }
+    }
     private val folderIds = ConcurrentHashMap<String, String>()
     @Volatile private var coversOf = -1
 
@@ -283,7 +282,7 @@ class NasDocuments : DocumentsProvider() {
         }
         val folder = id.substringBeforeLast('/')
         return try {
-            val cover = covers.of(folder, { tree.children(tree.find(folder)).filterNot { it.folder } }, { folderId(folder) }) ?: return null
+            val cover = covers.of(folder) { folderId(folder) } ?: return null
             NasItem(cover.file.path, COVER, cover.mime, size = cover.file.length(), id = id)
         } catch (e: IOException) {
             SpikeLog.add("covers: ${e::class.simpleName}")
