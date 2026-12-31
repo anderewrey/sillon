@@ -46,9 +46,13 @@ class RangeReader(
     private var last = -1L
     private var row = 0
     private val asked = TreeSet<Long>()
+    private val fetched = HashSet<Long>()
 
     /** Bytes downloaded so far by this reader, whether they were read or not. */
     val downloaded: Long get() = received.get()
+
+    /** How many of the blocks that were read came from [cache]. */
+    val remembered: Int get() = synchronized(blocks) { asked.count { it !in fetched } }
 
     /** The blocks that were read, for the log: `0-2, 17 of 18`. */
     val places: String get() = synchronized(blocks) {
@@ -134,7 +138,9 @@ class RangeReader(
         for (attempt in 1..attempts) {
             if (closed) break
             try {
-                return fetchOnce(index, failed).also {
+                return fetchBlock(http, url(failed), index, blockSize).also {
+                    received.addAndGet(it.bytes.size.toLong())
+                    synchronized(blocks) { fetched += index }
                     if (failed) log("read: back at block $index, attempt $attempt")
                 }
             } catch (e: IOException) {
@@ -151,26 +157,25 @@ class RangeReader(
         throw IOException("no answer")
     }
 
-    private fun fetchOnce(index: Long, failed: Boolean): Block {
-        val first = index * blockSize
-        val request = Request.Builder().url(url(failed))
-            .header("Range", "bytes=$first-${first + blockSize - 1}").build()
-        http.newCall(request).execute().use { response ->
-            // An ended session answers 200 with a JSON error.
-            if (response.code != 206) throw NotAudioException()
-            val total = response.header("Content-Range")?.substringAfterLast('/')?.toLongOrNull() ?: throw NotAudioException()
-            val bytes = response.body!!.bytes()
-            received.addAndGet(bytes.size.toLong())
-            if (bytes.size.toLong() != minOf(blockSize.toLong(), total - first)) throw NotAudioException()
-            return Block(bytes, total)
-        }
-    }
-
-    private class NotAudioException : IOException()
-
     override fun close() {
         closed = true
         pool.shutdownNow()
         synchronized(blocks) { blocks.clear() }
     }
 }
+
+/** Asks once for block [index] of the song at [url]. */
+fun fetchBlock(http: OkHttpClient, url: String, index: Long, blockSize: Int): Block {
+    val first = index * blockSize
+    val request = Request.Builder().url(url).header("Range", "bytes=$first-${first + blockSize - 1}").build()
+    http.newCall(request).execute().use { response ->
+        // An ended session answers 200 with a JSON error.
+        if (response.code != 206) throw NotAudioException()
+        val total = response.header("Content-Range")?.substringAfterLast('/')?.toLongOrNull() ?: throw NotAudioException()
+        val bytes = response.body!!.bytes()
+        if (bytes.size.toLong() != minOf(blockSize.toLong(), total - first)) throw NotAudioException()
+        return Block(bytes, total)
+    }
+}
+
+private class NotAudioException : IOException()

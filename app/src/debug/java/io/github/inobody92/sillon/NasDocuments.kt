@@ -44,6 +44,12 @@ class NasDocuments : DocumentsProvider() {
         }
     }
 
+    private val scan = ScanAhead(
+        SharedNas.blocks, tree::listed, { SharedNas.unmetered(context!!) },
+        fetch = { song, index -> fetchBlock(SharedNas.http, nas { it.streamUrl(song) }, index, BLOCK_SIZE) },
+        log = SpikeLog::add, now = SystemClock::elapsedRealtime, blockSize = BLOCK_SIZE,
+    )
+
     override fun onCreate() = true
 
     override fun onLowMemory() = SharedNas.blocks.clear()
@@ -107,7 +113,8 @@ class NasDocuments : DocumentsProvider() {
         SpikeLog.init(context)
         SpikeLog.add("documents: open $song for $callingPackage")
         ShareService.start(context)
-        val reader = RangeReader(SharedNas.http, song = song, cache = SharedNas.blocks, log = { SpikeLog.add("documents: $song $it") }) { failed ->
+        val opening = scan.opened(item)
+        val reader = RangeReader(SharedNas.http, BLOCK_SIZE, song = song, cache = SharedNas.blocks, log = { SpikeLog.add("documents: $song $it") }) { failed ->
             nas { dsm ->
                 if (failed) dsm.checkSession()
                 dsm.streamUrl(song)
@@ -143,7 +150,8 @@ class NasDocuments : DocumentsProvider() {
             }
 
             override fun onRelease() {
-                SpikeLog.add("documents: close $song, $bytes bytes read, ${reader.downloaded} downloaded, blocks ${reader.places}")
+                SpikeLog.add("documents: close $song, $bytes bytes read, ${reader.downloaded} downloaded, blocks ${reader.places}, ${reader.remembered} from memory")
+                opening.close(reader.downloaded)
                 PlayerTrace.note { "$caller closes \"$documentId\" ($song), ${item.size} bytes long, reads $reads" }
                 reader.close()
                 thread.quitSafely()
@@ -153,6 +161,7 @@ class NasDocuments : DocumentsProvider() {
             return context.getSystemService(StorageManager::class.java)
                 .openProxyFileDescriptor(ParcelFileDescriptor.MODE_READ_ONLY, callback, Handler(thread.looper))
         } catch (e: IOException) {
+            opening.close(0)
             reader.close()
             thread.quitSafely()
             throw FileNotFoundException("no file descriptor: ${e.message}")
@@ -301,6 +310,7 @@ class NasDocuments : DocumentsProvider() {
         const val ALBUMS = "albums"
         const val MIX = "mix"
         const val MIX_SIZE = 15
+        const val BLOCK_SIZE = 128 * 1024
         const val KEEP_MS = 10 * 60_000L
         val TOP = listOf(folder(FOLDERS, FOLDERS_NAME), folder(ALBUMS, "Albums"), folder(MIX, "Melange"))
 

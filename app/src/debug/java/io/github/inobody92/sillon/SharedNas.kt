@@ -110,6 +110,9 @@ object SharedNas {
         }
     }
 
+    /** Wi-Fi without a limit, say: whether data may be spent on a guess. */
+    fun unmetered(context: Context): Boolean = !context.getSystemService(ConnectivityManager::class.java).isActiveNetworkMetered
+
     private fun watchNetwork(app: Context) {
         if (watching) return
         watching = true

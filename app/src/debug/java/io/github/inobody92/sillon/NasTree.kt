@@ -55,6 +55,9 @@ class NasTree(
         }
     }
 
+    /** The last listing of a folder, without asking the NAS. */
+    fun listed(id: String): List<NasItem>? = listings[id]?.items
+
     private fun fresh(parent: NasItem) = listings[parent.id]?.takeIf { now() - it.at < keepMs }?.items
 
     /** No slash in a name, and no two alike in a folder. */

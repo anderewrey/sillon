@@ -366,6 +366,12 @@ private fun DebugScreen(m: SpikeModel) {
         if (m.loggedIn) {
             item { OutlinedButton(enabled = m.job == null, onClick = { m.captureFolders() }) { Text("Capture folders (no names)") } }
         }
+        item {
+            OutlinedButton(onClick = {
+                SharedNas.blocks.clear()
+                SpikeLog.add("memory: forgotten, the next scan downloads everything")
+            }) { Text("Forget songs in memory") }
+        }
         item { Text("Newest first. The zip holds the last 7 days, even after Clear.", fontSize = 12.sp) }
         items(SpikeLog.lines) { Text(it, fontFamily = FontFamily.Monospace, fontSize = 11.sp) }
     }
