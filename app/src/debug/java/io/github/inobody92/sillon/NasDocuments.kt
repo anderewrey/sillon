@@ -86,11 +86,13 @@ class NasDocuments : DocumentsProvider() {
         }
 
     override fun getDocumentType(documentId: String): String =
-        PlayerTrace.call(callingPackage, { "type of \"$documentId\"" }, { it }) { find(documentId).mime }
+        PlayerTrace.call(callingPackage, { "type of \"$documentId\"" }, { it }) {
+            noted(documentId, "type", { it }) { find(documentId).mime }
+        }
 
     override fun queryDocument(documentId: String, projection: Array<out String>?): Cursor =
         PlayerTrace.call(callingPackage, { "about \"$documentId\", ${asked(projection)}" }, { "answered" }) {
-            MatrixCursor(projection ?: COLUMNS).apply { add(find(documentId)) }
+            noted(documentId, "type", { it.mime }) { find(documentId) }.let { item -> MatrixCursor(projection ?: COLUMNS).apply { add(item) } }
         }
 
     override fun queryChildDocuments(parentDocumentId: String, projection: Array<out String>?, sortOrder: String?): Cursor =
@@ -100,7 +102,7 @@ class NasDocuments : DocumentsProvider() {
         ) {
             val cursor = MatrixCursor(projection ?: COLUMNS)
             try {
-                tree.children(find(parentDocumentId)).forEach { cursor.add(it) }
+                noted(parentDocumentId, "list", { "${it.size}" }) { tree.children(find(parentDocumentId)) }.forEach { cursor.add(it) }
             } catch (e: IOException) {
                 // Shown by Android's file picker.
                 cursor.extras = Bundle().apply { putString(DocumentsContract.EXTRA_ERROR, e.message) }
@@ -108,10 +110,24 @@ class NasDocuments : DocumentsProvider() {
             cursor
         }
 
+    /** Remembers for [ReportActivity] what a player asked. Not what that screen asks itself. */
+    private fun <T> noted(id: String, what: String, answer: (T) -> String, work: () -> T): T {
+        val player = callingPackage
+        if (player == context!!.packageName) return work()
+        try {
+            return work().also { PlayerCalls.add(player, id, what, answer(it)) }
+        } catch (e: IOException) {
+            PlayerCalls.add(player, id, what, if (e is FileNotFoundException) "not found" else "failed")
+            throw e
+        }
+    }
+
     private fun asked(projection: Array<out String>?) = "columns ${projection?.joinToString(",") ?: "by default"}"
 
     override fun openDocument(documentId: String, mode: String, signal: CancellationSignal?): ParcelFileDescriptor =
-        PlayerTrace.call(callingPackage, { "open \"$documentId\", mode $mode" }, { "opened" }) { open(documentId, mode) }
+        PlayerTrace.call(callingPackage, { "open \"$documentId\", mode $mode" }, { "opened" }) {
+            noted(documentId, "open", { "ok" }) { open(documentId, mode) }
+        }
 
     private fun open(documentId: String, mode: String): ParcelFileDescriptor {
         if (mode != "r") throw FileNotFoundException("read only")

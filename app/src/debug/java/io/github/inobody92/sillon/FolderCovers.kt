@@ -33,12 +33,15 @@ class FolderCovers(
     private val log: (String) -> Unit,
     /** Whether a song has a cover of its own in its file, for the log: then the answer does not come from the folder. */
     private val embedded: (id: String) -> String = { "" },
+    private val now: () -> Long = System::currentTimeMillis,
     /** [method] and id. With [bare], as in the first capture, where DSM may answer with an image of its own. */
     private val ask: (method: String, id: String, bare: Boolean) -> CoverReply,
 ) {
     class Cover(val file: File, val mime: String)
 
-    private val found = ConcurrentHashMap<String, FutureTask<Cover?>>()
+    private class Look(val task: FutureTask<Cover?>, val at: Long)
+
+    private val found = ConcurrentHashMap<String, Look>()
     @Volatile private var logged = 0
 
     // The image DSM gives for want of a cover.
@@ -48,10 +51,12 @@ class FolderCovers(
 
     /** Null if there is none. [folder] is its path, [folderId] its id for Audio Station. */
     fun of(folder: String, songs: () -> List<NasItem>, folderId: () -> String?): Cover? {
-        val mine = FutureTask { look(folder, songs(), folderId) }
-        val task = found.putIfAbsent(folder, mine) ?: mine.also { it.run() }
+        // The image may be added or replaced on the NAS.
+        found[folder]?.let { if (now() - it.at > KEEP_MS) found.remove(folder, it) }
+        val mine = Look(FutureTask { look(folder, songs(), folderId) }, now())
+        val task = found.putIfAbsent(folder, mine) ?: mine.also { it.task.run() }
         return try {
-            task.get()
+            task.task.get()
         } catch (e: ExecutionException) {
             found.remove(folder, task) // Maybe the network: asked again next time.
             throw e.cause as? IOException ?: IOException(e.cause?.let { it::class.simpleName })
@@ -61,7 +66,7 @@ class FolderCovers(
     private fun look(folder: String, songs: List<NasItem>, folderId: () -> String?): Cover? {
         val home = dir() ?: return null
         val name = ScanStore.hash(folder)
-        for ((mime, extension) in KINDS) File(home, "$name.$extension").let { if (it.length() > 0) return Cover(it, mime) }
+        for ((mime, extension) in KINDS) File(home, "$name.$extension").let { if (it.length() > 0 && now() - it.lastModified() in 0..KEEP_FILE_MS) return Cover(it, mime) }
         if (songs.isEmpty()) return null
         if (standIn == null) standIn = ask("getsongcover", "music_999999999", true).let {
             log("covers: a song that does not exist: $it")
@@ -81,6 +86,7 @@ class FolderCovers(
             // To learn what the parameters change.
             log("covers: folder #$name, plain answers, song: ${ask("getsongcover", asked[0], true)}; folder: ${folderId()?.let { ask("getfoldercover", it, true) } ?: "no id"}")
         }
+        for (extension in KINDS.values) File(home, "$name.$extension").delete()
         if (best == null) return null
         home.mkdirs()
         val new = File(home, "$name.new")
@@ -102,6 +108,8 @@ class FolderCovers(
         }
 
         private val KINDS = mapOf("image/jpeg" to "jpg", "image/png" to "png")
+        private const val KEEP_MS = 5 * 60_000L
+        private const val KEEP_FILE_MS = 24 * 3_600_000L
         private const val DETAILED = 10
     }
 }

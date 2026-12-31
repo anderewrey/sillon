@@ -2,6 +2,7 @@ package io.github.inobody92.sillon
 
 import android.app.Application
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -421,6 +422,10 @@ private fun SpikeScreen(m: SpikeModel) {
             }
         }
         if (m.loggedIn) item { SyncPanel() }
+        if (m.loggedIn) item {
+            val context = LocalContext.current
+            OutlinedButton(onClick = { context.startActivity(Intent(context, ReportActivity::class.java)) }) { Text(stringResource(R.string.report_title)) }
+        }
         item { OutlinedButton(onClick = { m.showDebug = true }) { Text("Debug") } }
         items(SpikeLog.lines.take(if (m.loggedIn) 6 else 40)) {
             Text(it, fontFamily = FontFamily.Monospace, fontSize = 11.sp)

@@ -30,6 +30,13 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- What Audio Station answers, beside what the players see. -->
+        <activity
+            android:name=".ReportActivity"
+            android:exported="false"
+            android:label="@string/report_title"
+            android:parentActivityName=".DsmSpikeActivity"
+            android:taskAffinity="io.github.inobody92.sillon.dsmspike" />
         <!-- Trial (step 4b): the NAS as a folder of Android's file picker, for other music players. -->
         <provider
             android:name=".NasDocuments"

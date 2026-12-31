@@ -124,7 +124,6 @@ class FolderCapture(private val call: suspend (cgi: String, params: Map<String, 
 
     private fun isFolder(item: JSONObject) = item.optString("type") == "folder" || item.optString("id").startsWith("dir_")
 
-    private fun JSONArray?.objects() = if (this == null) emptyList() else (0 until length()).map { getJSONObject(it) }
 
     private fun String.parent() = substringBeforeLast('/', "").ifEmpty { null }
 
@@ -151,3 +150,5 @@ class FolderCapture(private val call: suspend (cgi: String, params: Map<String, 
         )
     }
 }
+
+fun JSONArray?.objects(): List<JSONObject> = if (this == null) emptyList() else (0 until length()).map { getJSONObject(it) }

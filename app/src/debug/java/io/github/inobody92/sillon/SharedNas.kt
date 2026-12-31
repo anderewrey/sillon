@@ -118,19 +118,22 @@ object SharedNas {
     }
 
     /** For [FolderCovers] only. */
-    suspend fun cover(dsm: DsmClient, method: String, id: String, bare: Boolean): CoverReply {
-        val first = coverOnce(dsm, method, id, bare)
+    suspend fun cover(dsm: DsmClient, method: String, id: String, bare: Boolean) = cover(dsm, mapOf("method" to method, "id" to id), bare)
+
+    /** The cover that [of] names, or why there is none. With [bare], DSM may give an image of its own. */
+    suspend fun cover(dsm: DsmClient, of: Map<String, String>, bare: Boolean): CoverReply {
+        val first = coverOnce(dsm, of, bare)
         val code = if (first.bytes.size > 200) null else runCatching { JSONObject(first.bytes.decodeToString()).getJSONObject("error").getInt("code") }.getOrNull()
         if (code !in SESSION_ERRORS) return first
         dsm.checkSession()
-        return coverOnce(dsm, method, id, bare)
+        return coverOnce(dsm, of, bare)
     }
 
-    private fun coverOnce(dsm: DsmClient, method: String, id: String, bare: Boolean): CoverReply {
+    private fun coverOnce(dsm: DsmClient, of: Map<String, String>, bare: Boolean): CoverReply {
         val stream = dsm.streamUrl("x").toHttpUrl()
         val url = stream.newBuilder().encodedPath("/webapi/AudioStation/cover.cgi").query(null)
             .addQueryParameter("api", "SYNO.AudioStation.Cover").addQueryParameter("version", "3")
-            .addQueryParameter("method", method).addQueryParameter("id", id)
+            .apply { of.forEach { (name, value) -> addQueryParameter(name, value) } }
             .apply { if (!bare) addQueryParameter("view", "large").addQueryParameter("output_default", "false") }
             .addQueryParameter("_sid", stream.queryParameter("_sid")).build()
         http.newCall(Request.Builder().url(url).build()).execute().use {
