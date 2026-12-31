@@ -55,12 +55,16 @@ class RangeReader(
     val remembered: Int get() = synchronized(blocks) { asked.count { it !in fetched } }
 
     /** The blocks that were read, for the log: `0-2, 17 of 18`. */
-    val places: String get() = synchronized(blocks) {
+    val places: String get() =
+        runs().joinToString { if (it.first == it.last) "${it.first}" else "${it.first}-${it.last}" } + " of ${(known + blockSize - 1) / blockSize}"
+
+    /** The blocks that were read, those in a row together. */
+    fun runs(): List<LongRange> = synchronized(blocks) {
         val runs = mutableListOf<LongRange>()
         for (index in asked) {
             if (runs.isNotEmpty() && runs.last().last == index - 1) runs[runs.lastIndex] = runs.last().first..index else runs += index..index
         }
-        runs.joinToString { if (it.first == it.last) "${it.first}" else "${it.first}-${it.last}" } + " of ${(known + blockSize - 1) / blockSize}"
+        runs
     }
 
     /** Size of the file. Asks for its first block if it is not known yet. */

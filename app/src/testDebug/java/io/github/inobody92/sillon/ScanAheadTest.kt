@@ -19,7 +19,7 @@ class ScanAheadTest {
         log = { logs += it }, now = { time }, blockSize = 131072, idleMs = 300, playingMs = 3000,
     )
 
-    private fun open(vararg places: Int, close: Boolean = true) = places.map { scan.opened(songs[it]).also { o -> if (close) o.close(100) } }
+    private fun open(vararg places: Int, close: Boolean = true, read: Int = 5) = places.map { scan.opened(songs[it]).also { o -> if (close) o.close(100, read) } }
     private fun prepared() = Thread.sleep(150).let { fetched.map { it.first }.toSet() }
 
     @Test fun `prepares the next songs once a few were opened in a row`() {
@@ -31,6 +31,16 @@ class ScanAheadTest {
         open(3)
         assertTrue("music_7" in prepared() && "music_8" !in prepared())
         assertEquals("each block once", fetched.size, fetched.toSet().size)
+    }
+
+    @Test fun `songs opened for their covers are not a scan`() {
+        open(0, 1, 2, 3, 4, read = 2)
+        assertEquals(emptySet<String>(), prepared())
+        assertEquals(emptyList<String>(), logs.toList())
+        // A scan may follow at once.
+        open(5)
+        open(6)
+        assertTrue("music_7" in prepared())
     }
 
     @Test fun `two songs at a time may swap places`() {
@@ -57,7 +67,7 @@ class ScanAheadTest {
     @Test fun `tells how the scan went`() {
         open(0, 1, 2)
         time += 200
-        scan.opened(songs[3]).close(0)
+        scan.opened(songs[3]).close(0, 5)
         time += 400
         Thread.sleep(500)
         assertEquals("scan: starts", logs.first())

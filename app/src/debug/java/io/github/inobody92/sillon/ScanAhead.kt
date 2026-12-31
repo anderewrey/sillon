@@ -9,6 +9,9 @@ import java.util.concurrent.TimeUnit
  * start, at 20, 40, 60 and 80 % of the audio, and for one of them at their end. Nearly all of a scan is waiting for
  * these blocks, one after the other.
  *
+ * A player also opens songs in a row to show their covers, but reads only their start and end: a scan is one only once
+ * a song of the row was read at [MIN_PLACES] places.
+ *
  * Prepares [songs] songs at most, with [threads] requests at a time, as long as songs are being opened, none is
  * playing, and [allowed] says yes. A block that fails is left to the player's own reading.
  */
@@ -29,8 +32,10 @@ class ScanAhead(
     inner class Opening internal constructor(val song: String, private val at: Long) {
         internal val playing get() = now() - at > playingMs
 
-        /** [downloaded] by the player's own reading. */
-        fun close(downloaded: Long) = closed(this, downloaded)
+        internal val inRow get() = at >= firstAt
+
+        /** [downloaded] by the player's own reading, which went to this many separate [places] of the song. */
+        fun close(downloaded: Long, places: Int) = closed(this, downloaded, places)
     }
 
     private val pool = Executors.newFixedThreadPool(threads) { Thread(it, "nas-scan").apply { isDaemon = true } }
@@ -42,7 +47,8 @@ class ScanAhead(
     private var next = emptySet<String>()
     private var folder = ""
     private var place = -1
-    private var row = 0
+    private var scanned = false
+    private var started = false
     private var firstAt = 0L
     private var lastAt = 0L
     private var opened = 0
@@ -61,10 +67,12 @@ class ScanAhead(
         if (parent != folder || at > place) place = at
         folder = parent
         lastAt = now()
-        row++
         opened++
-        if (row == MIN_ROW) log("scan: starts")
-        if (row >= MIN_ROW) {
+        if (!started && scanned && opened >= MIN_ROW) {
+            started = true
+            log("scan: starts")
+        }
+        if (started) {
             timer.schedule({ endIfIdle() }, idleMs, TimeUnit.MILLISECONDS)
             val coming = files.drop(place + 1).take(songs).map { it.key }
             next = coming.toSet()
@@ -74,15 +82,17 @@ class ScanAhead(
     }
 
     @Synchronized
-    private fun closed(opening: Opening, downloaded: Long) {
+    private fun closed(opening: Opening, downloaded: Long, places: Int) {
         open -= opening
         bytes += downloaded
+        if (places >= MIN_PLACES && opening.inRow) scanned = true
         if (downloaded == 0L && opening.song !in prepared) remembered++
     }
 
     private fun reset() {
         end()
-        row = 0
+        started = false
+        scanned = false
         opened = 0
         remembered = 0
         bytes = 0
@@ -94,18 +104,18 @@ class ScanAhead(
 
     @Synchronized
     private fun endIfIdle() {
-        if (row >= MIN_ROW && now() - lastAt >= idleMs) reset()
+        if (started && now() - lastAt >= idleMs) reset()
     }
 
     private fun end() {
-        if (row < MIN_ROW) return
+        if (!started) return
         log("scan: ends, $opened songs in ${(lastAt - firstAt) / 100 / 10.0} s, ${bytes / 100_000 / 10.0} MB downloaded, $remembered songs were in memory already")
     }
 
     private fun mayPrepare() = open.none { it.playing } && allowed()
 
     @Synchronized
-    private fun wanted(song: String) = row >= MIN_ROW && (song in next || open.any { it.song == song }) && now() - lastAt < idleMs && mayPrepare()
+    private fun wanted(song: String) = started && (song in next || open.any { it.song == song }) && now() - lastAt < idleMs && mayPrepare()
 
     private fun prepare(song: String) {
         val start = load(song, 0) ?: return
@@ -123,6 +133,7 @@ class ScanAhead(
 
     companion object {
         private const val MIN_ROW = 3
+        private const val MIN_PLACES = 4
         private const val PAGE = 4096L
         private const val READ = 32 * 1024L
         private const val MAX_TAG = 1024 * 1024L

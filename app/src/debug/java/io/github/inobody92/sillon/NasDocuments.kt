@@ -151,7 +151,7 @@ class NasDocuments : DocumentsProvider() {
 
             override fun onRelease() {
                 SpikeLog.add("documents: close $song, $bytes bytes read, ${reader.downloaded} downloaded, blocks ${reader.places}, ${reader.remembered} from memory")
-                opening.close(reader.downloaded)
+                opening.close(reader.downloaded, reader.runs().size)
                 PlayerTrace.note { "$caller closes \"$documentId\" ($song), ${item.size} bytes long, reads $reads" }
                 reader.close()
                 thread.quitSafely()
@@ -161,7 +161,7 @@ class NasDocuments : DocumentsProvider() {
             return context.getSystemService(StorageManager::class.java)
                 .openProxyFileDescriptor(ParcelFileDescriptor.MODE_READ_ONLY, callback, Handler(thread.looper))
         } catch (e: IOException) {
-            opening.close(0)
+            opening.close(0, 0)
             reader.close()
             thread.quitSafely()
             throw FileNotFoundException("no file descriptor: ${e.message}")
